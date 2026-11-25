@@ -2,7 +2,6 @@ import { spawn } from "node:child_process";
 import { constants, accessSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { runQuietWebBuild } from "./build.mjs";
 import { restartDevelopmentHost } from "./host.mjs";
 import { hostRestartMode } from "./host-restart.mjs";
 import {
@@ -139,13 +138,11 @@ echo 'codexhost dev: stopped the running Codex Desktop'
 
 export function usage() {
   return `usage: npm start [version] [-- --no-build]
-       npm start web [-- --port 3181] [--no-watch]
 
 Stop any running Codex Desktop, then build and run the current codexhost worktree.
 After building, reuse an unchanged shared Host; restart a changed Host unless the other interface is open.
 If the other interface is open, ask whether to keep Host (default) or restart it, interrupting tasks.
 Non-interactive prompts keep Host and warn; an absent Host is started by the interface.
-The web subcommand replaces this worktree's Web preview on the selected port without stopping Desktop.
 
 arguments:
   version            set the runtime version, e.g. npm start 0.12.0
@@ -154,8 +151,6 @@ options:
   --no-build          reuse existing development artifacts
   --restart-host      force restart of a running Host (mutually exclusive with --keep-host)
   --keep-host         keep the running Host without asking
-  --watch             web only: enable Web UI hot reload (default)
-  --no-watch          web only: disable Web UI rebuild watching and hot reload
   --version <semver>  alternative version syntax (npm start -- --version 0.12.0)
   --help              show this help`;
 }
@@ -342,42 +337,6 @@ function runChild(invocation, root, spawnImplementation = spawn, environment = p
 
 // Start the watcher after the preview finishes its Host decision so build logs
 // cannot obscure the prompt. Either process ending stops the other.
-function runWatchedWeb(preview, watcher, root, spawnImplementation, environment) {
-  const start = (invocation, stdio) =>
-    spawnImplementation(invocation.command, invocation.arguments, {
-      cwd: root,
-      stdio,
-      env: environment,
-      windowsHide: false,
-    });
-  return new Promise((resolve, reject) => {
-    const previewProcess = start(preview, ["inherit", "inherit", "inherit", "ipc"]);
-    let watchProcess;
-    let previewExited = false;
-    let watcherExited = false;
-    previewProcess.once("error", reject);
-    previewProcess.on("message", (message) => {
-      if (message !== "ready" || watchProcess || previewExited) return;
-      watchProcess = start(watcher, "inherit");
-      watchProcess.once("error", (error) => {
-        previewProcess.kill("SIGTERM");
-        reject(error);
-      });
-      watchProcess.once("exit", () => {
-        watcherExited = true;
-        if (previewExited) return;
-        console.error("codexhost web: the Web UI watcher exited; stopping the Web preview");
-        previewProcess.kill("SIGTERM");
-      });
-    });
-    previewProcess.once("exit", (code) => {
-      previewExited = true;
-      if (!watcherExited) watchProcess?.kill("SIGTERM");
-      resolve(watcherExited ? 1 : (code ?? 1));
-    });
-  });
-}
-
 // The Launcher prints a single "ready\n" line once the Desktop, Controller,
 // and Host chain are up, then detaches from the terminal to keep supervising.
 // Resolve on that signal so `npm start` returns instead of holding the terminal
@@ -431,44 +390,6 @@ export async function runDevelopmentDesktop({
   nodePath = process.execPath,
   spawnImplementation = spawn,
 } = {}) {
-  if (arguments_[0] === "web") {
-    const webArguments = arguments_.slice(1);
-    hostRestartMode({
-      "restart-host": webArguments.includes("--restart-host"),
-      "keep-host": webArguments.includes("--keep-host"),
-    });
-    if (webArguments.includes("--watch") && webArguments.includes("--no-watch")) {
-      throw new Error("--watch and --no-watch are mutually exclusive");
-    }
-    const watch = !webArguments.includes("--no-watch");
-    if (!webArguments.includes("--no-build")) {
-      const buildResult = await runQuietWebBuild(
-        npmBuildInvocation(environment, platform, nodePath, "build:web"),
-        { root, spawnImplementation, environment },
-      );
-      if (buildResult.code !== 0) return buildResult.code ?? 1;
-    }
-    const preview = {
-      command: nodePath,
-      arguments: [
-        "--import",
-        "tsx",
-        path.join(root, "packages/web-server/scripts/preview.ts"),
-        "--restart",
-        ...(watch ? ["--dev-web-ui", path.join(root, "apps/web-ui")] : []),
-        ...webArguments.filter(
-          (argument) => !["--no-build", "--watch", "--no-watch"].includes(argument),
-        ),
-      ],
-    };
-    if (!watch) return (await runChild(preview, root, spawnImplementation, environment)).code ?? 1;
-    const watcher = {
-      command: nodePath,
-      arguments: ["--import", "tsx", path.join(root, "apps/web-ui/scripts/build.ts"), "--watch"],
-    };
-    return runWatchedWeb(preview, watcher, root, spawnImplementation, environment);
-  }
-
   const options = parseArguments(arguments_);
   if (options.help) {
     console.log(usage());

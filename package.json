@@ -10,10 +10,7 @@
   },
   "workspaces": [
     "packages/*",
-    "packages/adapters/*",
-    "apps/web-ui",
-    "apps/web-ui/packages/*/*",
-    "apps/web-ui/vendor/*"
+    "packages/adapters/*"
   ],
   "prettier": {
     "arrowParens": "always",
@@ -32,14 +29,9 @@
     "build": "npm run build:typescript && npm run build:renderer && npm run build:rust",
     "build:typescript": "tsc -b && npm run build:plugins",
     "build:plugins": "node scripts/release/harness-plugins.mjs --output packages/host-runtime/dist/plugins",
-    "build:web": "npm run build:typescript && npm run build:rust && npm run build:web:ui && npm run pack --workspace=@codexhost/web-server",
-    "build:web:ui": "npm run build:renderer && node --import tsx apps/web-ui/scripts/build.ts",
-    "start:web": "node --disable-warning=UNDICI-EHPA tools/dev-desktop/run.mjs web",
-    "test:web": "npm run test --workspace=@codexhost/web-server",
-    "test:web:distribution": "npm run test:distribution --workspace=@codexhost/web-server",
     "test:shared-host": "npm run build:typescript && npm run build:renderer && cargo build --locked --package codexhost-launcher && node --import tsx --test packages/host-runtime/test/native/*.test.ts",
     "build:renderer": "npm run build --workspace=@codexhost/renderer-extension",
-    "build:rust": "cargo build --locked --package codexhost-launcher --package codexhost-platform --package codexhost-shim --package codexhost-updater",
+    "build:rust": "cargo build --locked --package codexhost-launcher --package codexhost-platform --package codexhost-shim",
     "release:prepare": "node scripts/release/prepare-version.mjs",
     "release:package": "node scripts/release/prepare-payload.mjs",
     "release:npm": "node scripts/release/prepare-npm.mjs",

@@ -3,7 +3,6 @@ import { runDelegationCli } from "./delegation-cli.js";
 import { runHostRuntime } from "./run-host-runtime.js";
 import { runSharedHostService } from "./shared-host-service.js";
 import { runRemoteControlAppServerBridge } from "./remote-control-app-server.js";
-import { runRemoteHostCli } from "./remote-host-cli.js";
 import { runClaudeAquaHarnessBroker } from "./aqua-harness-broker.js";
 import { installRuntimeLog, runtimeLogPath } from "./runtime-log.js";
 
@@ -34,8 +33,6 @@ process.exitCode =
         ? await runDelegationCli({ arguments: arguments_.slice(1), environment: process.env })
         : arguments_[0] === "--codexhost-harness-broker"
           ? await runClaudeAquaHarnessBroker(process.env, arguments_[1] ?? "claude-code")
-          : arguments_[0] === "--codexhost-remote"
-            ? await runRemoteHostCli({ arguments: arguments_.slice(1), environment: process.env })
-            : arguments_[0] === "--codexhost-remote-control-bridge"
-              ? await runRemoteControlAppServerBridge()
-              : await runLoggedHostRuntime();
+          : arguments_[0] === "--codexhost-remote-control-bridge"
+            ? await runRemoteControlAppServerBridge()
+            : await runLoggedHostRuntime();

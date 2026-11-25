@@ -4,7 +4,6 @@ import { packageMetadata as harnessBroker } from "@codexhost/harness-broker";
 import { packageMetadata as mappingStore } from "@codexhost/mapping-store";
 import { packageMetadata as protocolCore } from "@codexhost/protocol-core";
 import { packageMetadata as sharedContracts } from "@codexhost/shared-contracts";
-import { packageMetadata as updateManager } from "@codexhost/update-manager";
 
 export { loadHarnessPlugins } from "./harness-plugin-loader.js";
 export type {
@@ -77,34 +76,7 @@ export type {
   RemoteControlAppServerDescriptorV1,
   RemoteControlAppServerPlan,
 } from "./remote-control-app-server.js";
-export { runRemoteHostCli } from "./remote-host-cli.js";
-export {
-  inspectRemoteHostInstallation,
-  installRemoteHost,
-  uninstallRemoteHost,
-} from "./remote-host-install.js";
-export type {
-  RemoteHostInstallationStatus,
-  RemoteHostInstallOptions,
-  RemoteHostManifestV1,
-} from "./remote-host-install.js";
-export {
-  classifyRemoteHostProbeResponse,
-  inspectRemoteHost,
-  startRemoteHost,
-  stopRemoteHost,
-} from "./remote-host-lifecycle.js";
-export type {
-  RemoteHostLifecycleResult,
-  RemoteHostRuntimeStatus,
-  RemoteHostStatus,
-} from "./remote-host-lifecycle.js";
-export { createHostUpdateCoordinator } from "./update-coordinator.js";
 export { HostExtensionManager } from "./host-extension-manager.js";
-export type {
-  CreateHostUpdateCoordinatorOptions,
-  HostUpdateCoordinator,
-} from "./update-coordinator.js";
 export { classifyThreadPurpose, RequestRouteObservationTracker } from "./route-observation.js";
 export type {
   CreateRequestRouteObservation,
@@ -122,6 +94,5 @@ export const packageMetadata = {
     harnessBroker.name,
     mappingStore.name,
     sharedContracts.name,
-    updateManager.name,
   ],
 } as const;

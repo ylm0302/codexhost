@@ -6,8 +6,6 @@ import {
 } from "@codexhost/harness-plugin-files";
 import type { ExternalHarnessId, JsonRpcRequest, JsonValue } from "@codexhost/protocol-core";
 import {
-  CONSOLE_OPEN_METHOD,
-  WEB_OPEN_METHOD,
   CREDENTIAL_IMPORTS_METHOD,
   credentialImportsParamsSchema,
   HARNESS_DISPLAY_CAPABILITIES_METHOD,
@@ -38,8 +36,6 @@ import {
   isHostExtensionManagementMethod,
   jsonValueSchema,
   LOADED_SESSIONS_METHOD,
-  RELEASE_ANNOUNCEMENT_GET_METHOD,
-  RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD,
   USAGE_STATISTICS_METHOD,
   usageStatisticsParamsSchema,
   type HarnessModelCatalog,
@@ -65,10 +61,6 @@ import {
 } from "./model-price-overrides-file.js";
 import type { ModelPriceCatalog } from "./model-prices.js";
 import { isSessionImportRequest } from "./session-import-requests.js";
-import {
-  handleReleaseAnnouncementRequest,
-  type HostReleaseAnnouncement,
-} from "./release-announcement.js";
 import type { UsageStatistics } from "./usage-statistics.js";
 
 /** The Host state and handlers that Host-level Desktop control requests act on. */
@@ -95,10 +87,6 @@ export interface DesktopControlRequestHost {
     adapter: HarnessAdapter,
     refresh?: boolean,
   ): Promise<HarnessAccountInspectResult>;
-  readonly releaseAnnouncement: HostReleaseAnnouncement | undefined;
-  handleUpdateRequest(request: JsonRpcRequest): Promise<void>;
-  handleConsoleOpen(request: JsonRpcRequest): Promise<void>;
-  handleWebOpen(request: JsonRpcRequest): Promise<void>;
   handleCodexAccountRequest(request: JsonRpcRequest): Promise<void>;
   inspectHarness(request: JsonRpcRequest): Promise<void>;
   openHarnessWebUi(request: JsonRpcRequest): Promise<void>;
@@ -107,7 +95,7 @@ export interface DesktopControlRequestHost {
 
 /**
  * Host-level Desktop requests that are not about one Thread: Harness preferences, display and
- * launch settings, accounts, installation, plugin list, usage statistics, updates and announcements.
+ * launch settings, accounts, installation, plugin list and usage statistics.
  */
 export class DesktopControlRequests {
   readonly #host: DesktopControlRequestHost;
@@ -257,33 +245,6 @@ export class DesktopControlRequests {
           await this.#host.writeJson(rpcError(request, -32000, errorMessage(error)));
         }
       }
-      return true;
-    }
-    if (
-      request.method === "codexhost/update/check" ||
-      request.method === "codexhost/update/start" ||
-      request.method === "codexhost/update/status"
-    ) {
-      this.#host.dispatchReply(request, () => this.#host.handleUpdateRequest(request));
-      return true;
-    }
-    if (
-      method === RELEASE_ANNOUNCEMENT_GET_METHOD ||
-      method === RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD
-    ) {
-      this.#host.dispatchReply(request, async () => {
-        await this.#host.writeJson(
-          await handleReleaseAnnouncementRequest(this.#host.releaseAnnouncement, request),
-        );
-      });
-      return true;
-    }
-    if (request.method === WEB_OPEN_METHOD) {
-      this.#host.dispatchReply(request, () => this.#host.handleWebOpen(request));
-      return true;
-    }
-    if (request.method === CONSOLE_OPEN_METHOD) {
-      this.#host.dispatchReply(request, () => this.#host.handleConsoleOpen(request));
       return true;
     }
     if (

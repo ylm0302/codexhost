@@ -1,11 +1,10 @@
-import { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
 import path from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 
-import { UPDATE_RUNTIME_ENV } from "@codexhost/update-manager";
+import { UPDATE_RUNTIME_ENV } from "./runtime-env.js";
 
 import { AppServerHost, officialEnvironment } from "./app-server-host.js";
 import { prepareLocalCodex } from "./native-account-host.js";
@@ -67,11 +66,6 @@ import {
 } from "./remote-app-server.js";
 import { watchRemoteListenerSupervisor } from "./remote-listener-supervisor.js";
 import { remoteOfficialAppServerSocketPath } from "./remote-official-app-server.js";
-import { startConsoleControlServer } from "./console-control-server.js";
-import { consoleEntrypoint, createHostConsoleOpener } from "./console-opener.js";
-import { createHostWebOpener } from "./web-opener.js";
-import { createHostUpdateCoordinator, type HostUpdateCoordinator } from "./update-coordinator.js";
-import { HostReleaseAnnouncement } from "./release-announcement.js";
 import { ModelPriceCatalog, defaultModelPriceDirectory } from "./model-prices.js";
 import { UsageStatistics } from "./usage-statistics.js";
 import {
@@ -304,22 +298,14 @@ async function startExternalClients(
 }
 
 /**
- * Exposes the Desktop-facing Host to the local console while it runs. Only the
- * Launcher-started local Host does; the channel is best effort.
+ * Exposes the Desktop-facing Host to local external clients while it runs.
+ * Only the Launcher-started local Host does; the channel is best effort.
  */
-async function runWithConsoleControl(
+async function runWithClientChannel(
   host: AppServerHost,
   enabled: boolean,
   environment: NodeJS.ProcessEnv,
 ): Promise<number> {
-  const control = enabled
-    ? await startConsoleControlServer({ target: host, environment }).catch((error: unknown) => {
-        process.stderr.write(
-          `codexhost Host Runtime: console channel unavailable: ${error instanceof Error ? error.message : String(error)}\n`,
-        );
-        return undefined;
-      })
-    : undefined;
   const clients = enabled
     ? await startClientChannelServer({ target: host, environment }).catch((error: unknown) => {
         process.stderr.write(
@@ -332,7 +318,6 @@ async function runWithConsoleControl(
     return await host.run();
   } finally {
     await clients?.close().catch(() => undefined);
-    await control?.close().catch(() => undefined);
   }
 }
 
@@ -340,7 +325,6 @@ export async function runHostRuntime(input: {
   arguments: string[];
   environment: NodeJS.ProcessEnv;
   hostRuntimeUrl?: string;
-  updateCoordinator?: HostUpdateCoordinator;
 }): Promise<number> {
   const { stockCodexPath } = requiredRuntimeConfiguration(input.environment);
   const { packaged: hostRuntimePath, maintenance: maintenanceRuntimePath } =
@@ -358,13 +342,6 @@ export async function runHostRuntime(input: {
       input.arguments,
     );
   }
-  const runtimeMaintenance = maintenanceRuntimePath
-    ? new RuntimeMaintenance({
-        runtimePath: maintenanceRuntimePath,
-        remote: isRemoteUnixListenerInvocation(input.arguments),
-        environment: input.environment,
-      })
-    : undefined;
   // One price table per runtime; it refreshes in the background and never blocks startup.
   const modelPrices = new ModelPriceCatalog({
     directory: defaultModelPriceDirectory(input.environment),
@@ -376,34 +353,12 @@ export async function runHostRuntime(input: {
     prices: modelPrices,
     diagnose: (message) => process.stderr.write(`codexhost Host Runtime: ${message}\n`),
   });
-  const updateCoordinator =
-    input.updateCoordinator ??
-    (hostRuntimePath && hasLauncherManagedUpdateRuntime(input.environment, hostRuntimePath)
-      ? createHostUpdateCoordinator({
-          hostRuntimePath,
-          environment: input.environment,
-        })
-      : undefined);
-  const releaseAnnouncement = maintenanceRuntimePath
-    ? new HostReleaseAnnouncement(maintenanceRuntimePath, input.environment)
-    : undefined;
-  const announcementOptions = releaseAnnouncement ? { releaseAnnouncement } : {};
-  // Only a Launcher-started local Host can open the console on this machine.
-  // The development entry does not pass its URL; the Launcher still exports the path.
-  const consoleHostRuntimePath = hostRuntimePath ?? input.environment.CODEXHOST_HOST_RUNTIME_PATH;
-  const consoleEntry =
-    consoleHostRuntimePath &&
-    path.isAbsolute(consoleHostRuntimePath) &&
+  const localClientChannelEnabled = Boolean(
     input.environment.CODEXHOST_LAUNCHER_EXECUTABLE &&
-    input.environment.CODEXHOST_REMOTE_SSH_MANAGED !== "1"
-      ? consoleEntrypoint(consoleHostRuntimePath)
-      : null;
-  const consoleOpener = consoleEntry
-    ? createHostConsoleOpener({ entrypoint: consoleEntry, environment: input.environment })
-    : undefined;
+    input.environment.CODEXHOST_REMOTE_SSH_MANAGED !== "1",
+  );
 
   if (!isRemoteUnixListenerInvocation(input.arguments)) {
-    const webOpener = createHostWebOpener(input.environment);
     const remoteControlPlan = createRemoteControlAppServerPlan({
       arguments: input.arguments,
       environment: input.environment,
@@ -427,7 +382,6 @@ export async function runHostRuntime(input: {
         if (!remoteControlPlan) {
           try {
             const host = new AppServerHost({
-              ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
               modelPrices,
               usageStatistics,
               ...(process.platform !== "win32"
@@ -446,14 +400,10 @@ export async function runHostRuntime(input: {
               ...shared,
               ...installedHarnessPluginOptions(delegationEnvironment, false, input.hostRuntimeUrl),
               onDelegationApi,
-              ...announcementOptions,
-              ...(updateCoordinator ? { updateCoordinator } : {}),
-              ...(consoleOpener ? { consoleOpener } : {}),
-              ...(webOpener ? { webOpener } : {}),
             });
-            return await runWithConsoleControl(
+            return await runWithClientChannel(
               host,
-              consoleOpener !== undefined,
+              localClientChannelEnabled,
               delegationEnvironment,
             );
           } finally {
@@ -471,13 +421,8 @@ export async function runHostRuntime(input: {
             ...installedHarnessPluginOptions(delegationEnvironment, false, input.hostRuntimeUrl),
             mappingStore,
             closeMappingStoreOnExit: false,
-            ...announcementOptions,
-            ...(updateCoordinator ? { updateCoordinator } : {}),
-            ...(consoleOpener ? { consoleOpener } : {}),
-            ...(webOpener ? { webOpener } : {}),
           };
           const host = new AppServerHost({
-            ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
             modelPrices,
             usageStatistics,
             ...common,
@@ -490,7 +435,6 @@ export async function runHostRuntime(input: {
             diagnosticOutput: process.stderr,
             createSession: ({ input: desktopInput, output: desktopOutput, diagnosticOutput }) =>
               new AppServerHost({
-                ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
                 modelPrices,
                 usageStatistics,
                 ...common,
@@ -505,11 +449,7 @@ export async function runHostRuntime(input: {
           await listener.listen();
           await publishRemoteControlAppServerDescriptor(remoteControlPlan);
           // Official failure/replacement must never close this listener or external Harnesses.
-          return await runWithConsoleControl(
-            host,
-            consoleOpener !== undefined,
-            delegationEnvironment,
-          );
+          return await runWithClientChannel(host, localClientChannelEnabled, delegationEnvironment);
         } finally {
           try {
             await listener?.close();
@@ -565,7 +505,6 @@ export async function runHostRuntime(input: {
       const sharedOwner = new SharedThreadOwner();
       let sharedDelegation: DelegationControlRegistration | undefined;
       const externalHost = new AppServerHost({
-        ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
         modelPrices,
         usageStatistics,
         stockCodexPath,
@@ -575,7 +514,6 @@ export async function runHostRuntime(input: {
         desktopOutput: sharedOwner.output,
         diagnosticOutput: process.stderr,
         externalOnly: true,
-        ...announcementOptions,
         sharedThreads: createRemoteSharedExternalBridge(
           maintenanceRuntimePath,
           delegationEnvironment,
@@ -602,7 +540,6 @@ export async function runHostRuntime(input: {
         diagnosticOutput: process.stderr,
         createSession: ({ input: desktopInput, output: desktopOutput, diagnosticOutput }) => {
           return new AppServerHost({
-            ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
             modelPrices,
             usageStatistics,
             ...(sharedDelegation ? { sharedDelegation } : {}),
@@ -625,8 +562,6 @@ export async function runHostRuntime(input: {
             officialRuntimeScope,
             accountControl,
             onDelegationApi: (api) => registry.register(api),
-            ...announcementOptions,
-            ...(updateCoordinator ? { updateCoordinator } : {}),
           });
         },
       });

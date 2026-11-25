@@ -24,7 +24,6 @@ import {
   threadArchiveConfirmParamsSchema,
 } from "@codexhost/shared-contracts";
 import { requestDesktopRemoteConnections } from "@codexhost/desktop-control";
-import type { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { readThreadCatalog } from "./thread-catalog.js";
 import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
 import { ExternalThreadPrewarms } from "./external-thread-prewarms.js";
@@ -50,9 +49,6 @@ import type { SharedThreadBridge } from "./shared-thread-bridge.js";
 import {
   isConsoleHostMethod,
   isHostExtensionManagementMethod,
-  consoleOpenParamsSchema,
-  consoleOpenResultSchema,
-  webOpenParamsSchema,
   webOpenResultSchema,
 } from "@codexhost/shared-contracts";
 import {
@@ -156,10 +152,6 @@ import {
   THREAD_STEER_STRICT_TARGET_PARAM,
   REASONING_TRANSCRIPT_COMMAND,
   permissionModeFixedAtCreate,
-  updateCheckResultSchema,
-  updateEmptyParamsSchema,
-  updateStartResultSchema,
-  updateStatusResultSchema,
   type AccountBalanceSnapshot,
   type AccountCreditsSnapshot,
   type HarnessModelRef,
@@ -280,10 +272,6 @@ import {
   OfficialRuntimeScope,
 } from "./codex-runtime/official-runtime-scope.js";
 import { OfficialAdmissionError } from "./codex-runtime/official-work-gate.js";
-import type { HostUpdateCoordinator } from "./update-coordinator.js";
-import type { HostReleaseAnnouncement } from "./release-announcement.js";
-import type { HostConsoleOpener } from "./console-opener.js";
-import type { HostWebOpener } from "./web-opener.js";
 
 const CONSOLE_REQUEST_TIMEOUT_MS = 120_000;
 
@@ -444,12 +432,6 @@ export interface AppServerHostOptions {
   officialRuntimeScope?: OfficialRuntimeScope;
   onCreateRequestRoute?: (observation: CreateRequestRouteObservation) => void;
   onRequestRoute?: (observation: RequestRouteObservation) => void;
-  updateCoordinator?: HostUpdateCoordinator;
-  releaseAnnouncement?: HostReleaseAnnouncement;
-  runtimeMaintenance?: RuntimeMaintenance;
-  /** Present only on the local Host started by the Launcher. */
-  consoleOpener?: HostConsoleOpener;
-  webOpener?: HostWebOpener;
   onDelegationApi?: (api: DelegationControlRegistration) => (() => void) | undefined;
   /** Shared by all Hosts of one runtime; defaults to the bundled snapshot only. */
   modelPrices?: ModelPriceCatalog;
@@ -1220,8 +1202,6 @@ export class AppServerHost {
       pendingQuestions: (threadId) => this.#pendingDelegationQuestions(threadId),
     });
     options.sharedThreads?.setLocalOwnershipProbe((threadId) => this.#hasLocalThread(threadId));
-    const maintenanceOperation = <T>(run: () => Promise<T>): Promise<T> =>
-      options.runtimeMaintenance ? options.runtimeMaintenance.operation(run) : run();
     this.#delegationApi = sharedDelegationRegistration(
       {
         listHarnesses: () =>
@@ -1240,7 +1220,7 @@ export class AppServerHost {
           }
         },
         start: (input) =>
-          maintenanceOperation(async () => {
+          (async () => {
             if (options.sharedDelegation && input.harnessId !== "codex") {
               const active = [...this.#activeOfficialTurns.keys()];
               const parentThreadId =
@@ -1251,11 +1231,8 @@ export class AppServerHost {
               });
             }
             return this.#waitForPlugins().then(() => this.#delegationCoordinator.start(input));
-          }),
-        send: (input) =>
-          maintenanceOperation(() =>
-            this.#waitForPlugins().then(() => this.#delegationCoordinator.send(input)),
-          ),
+          })(),
+        send: (input) => this.#waitForPlugins().then(() => this.#delegationCoordinator.send(input)),
         cancel: (input) =>
           this.#waitForPlugins().then(() => this.#delegationCoordinator.cancel(input)),
         read: (input) => this.#waitForPlugins().then(() => this.#delegationCoordinator.read(input)),
@@ -1342,10 +1319,6 @@ export class AppServerHost {
       applyHarnessPreferences: (snapshot) => this.#applyHarnessPreferences(snapshot),
       attachUsageStatistics: () => this.#attachUsageStatistics(),
       inspectHarnessAccount: (adapter, refresh) => this.#inspectHarnessAccount(adapter, refresh),
-      releaseAnnouncement: options.releaseAnnouncement,
-      handleUpdateRequest: (request) => this.#handleUpdateRequest(request),
-      handleConsoleOpen: (request) => this.#handleConsoleOpen(request),
-      handleWebOpen: (request) => this.#handleWebOpen(request),
       handleCodexAccountRequest: (request) => this.#handleCodexAccountRequest(request),
       inspectHarness: (request) => this.#inspectHarness(request),
       openHarnessWebUi: (request) => this.#openHarnessWebUi(request),
@@ -2004,33 +1977,6 @@ export class AppServerHost {
         await this.#writer.json(rpcError(request, -32602, errorMessage(error)));
         return;
       }
-    }
-    if (
-      request.method === RUNTIME_STATUS_METHOD ||
-      request.method === REMOTE_UPDATE_METHOD ||
-      request.method === REMOTE_SSH_SETUP_METHOD
-    ) {
-      const maintenance = this.#options.runtimeMaintenance;
-      try {
-        if (!maintenance)
-          throw new Error("Runtime version management is unavailable in this build");
-        const result =
-          request.method === RUNTIME_STATUS_METHOD
-            ? await maintenance.status()
-            : request.method === REMOTE_SSH_SETUP_METHOD
-              ? await maintenance.setupSsh(remoteSshSetupParamsSchema.parse(request.params))
-              : await maintenance.start(remoteUpdateParamsSchema.parse(request.params).version);
-        await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
-      } catch (error) {
-        await this.#writer.json(rpcError(request, -32090, errorMessage(error)));
-      }
-      return;
-    }
-    if (this.#options.runtimeMaintenance?.blocked) {
-      await this.#writer.json(
-        rpcError(request, -32090, "Remote service is updating; reconnect shortly"),
-      );
-      return;
     }
     if (this.#options.externalOnly && request.method === SHARED_DELEGATION_METHOD) {
       const result = await dispatchSharedDelegation(this.#delegationApi, requestObject(request));
@@ -3841,81 +3787,6 @@ export class AppServerHost {
       ? this.#syncLoadedExternalThread(location.thread, record)
       : externalThreadValue({ record, turns: [], sessionId, loaded: false });
     return { record, thread: await this.#withExternalSection(projected) };
-  }
-
-  async #handleConsoleOpen(request: JsonRpcRequest): Promise<void> {
-    if (!consoleOpenParamsSchema.safeParse(request.params ?? {}).success) {
-      await this.#writer.json(rpcError(request, -32602, "Console params must be empty"));
-      return;
-    }
-    const opener = this.#options.consoleOpener;
-    if (!opener) {
-      await this.#writer.json(
-        rpcError(request, -32090, "The codexhost console is available on the local Host only"),
-      );
-      return;
-    }
-    try {
-      const result = consoleOpenResultSchema.parse(await opener.open());
-      await this.#writer.json(rpcEnvelope(request, { result }));
-    } catch (error) {
-      await this.#writer.json(rpcError(request, -32092, errorMessage(error).slice(0, 500)));
-    }
-  }
-
-  async #handleWebOpen(request: JsonRpcRequest): Promise<void> {
-    if (!webOpenParamsSchema.safeParse(request.params ?? {}).success) {
-      await this.#writer.json(rpcError(request, -32602, "Web params must be empty"));
-      return;
-    }
-    const opener = this.#options.webOpener;
-    if (!opener) {
-      await this.#writer.json(
-        rpcError(request, -32090, "Web can be opened on the local Host only"),
-      );
-      return;
-    }
-    try {
-      const result = webOpenResultSchema.parse(await opener.open());
-      await this.#writer.json(rpcEnvelope(request, { result }));
-    } catch (error) {
-      await this.#writer.json(rpcError(request, -32092, errorMessage(error).slice(0, 500)));
-    }
-  }
-
-  async #handleUpdateRequest(request: JsonRpcRequest): Promise<void> {
-    const params = updateEmptyParamsSchema.safeParse(
-      request.params === undefined ? {} : request.params,
-    );
-    if (!params.success) {
-      await this.#writer.json(rpcError(request, -32602, "Update params must be empty"));
-      return;
-    }
-    const coordinator = this.#options.updateCoordinator;
-    if (!coordinator) {
-      await this.#writer.json(
-        request.method === "codexhost/update/check"
-          ? rpcEnvelope(request, { result: null })
-          : rpcError(request, -32090, "Application updates are unavailable"),
-      );
-      return;
-    }
-    try {
-      if (request.method === "codexhost/update/check") {
-        const result = updateCheckResultSchema.parse(await coordinator.check());
-        await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
-        return;
-      }
-      if (request.method === "codexhost/update/status") {
-        const result = updateStatusResultSchema.parse(await coordinator.status());
-        await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
-        return;
-      }
-      const result = updateStartResultSchema.parse(await coordinator.start());
-      await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
-    } catch (error) {
-      await this.#writer.json(rpcError(request, -32091, errorMessage(error).slice(0, 500)));
-    }
   }
 
   async #inspectHarness(request: JsonRpcRequest): Promise<void> {

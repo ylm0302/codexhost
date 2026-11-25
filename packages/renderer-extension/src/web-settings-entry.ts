@@ -109,7 +109,6 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
       () => null,
       null,
       () => null,
-      () => null,
       (method, params) => manager.sendRequest(method, params),
       undefined,
       undefined,

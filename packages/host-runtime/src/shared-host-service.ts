@@ -8,12 +8,9 @@ import { discoverHostClientChannel, isHostClientChannelOnline } from "@codexhost
 import { AppServerHost } from "./app-server-host.js";
 import { createProductionExternalThreadStore } from "./external-thread-repository.js";
 import { installedHarnessPluginOptions } from "./installed-harness-plugins.js";
-import { hasLauncherManagedUpdateRuntime, prepareDelegationRuntime } from "./run-host-runtime.js";
-import { createHostUpdateCoordinator } from "./update-coordinator.js";
-import { HostReleaseAnnouncement } from "./release-announcement.js";
+import { prepareDelegationRuntime } from "./run-host-runtime.js";
 import { prepareLocalCodex } from "./native-account-host.js";
 import { startClientChannelServer } from "./client-channel-server.js";
-import { startConsoleControlServer } from "./console-control-server.js";
 import { SharedThreadOwner } from "./shared-thread-owner.js";
 import { sharedHostDesktop } from "./shared-host-desktop.js";
 import type { DelegationControlRegistration } from "./delegation-types.js";
@@ -137,18 +134,6 @@ export async function runSharedHostService(
         const desktopRuns = new Set<Promise<number>>();
         let delegation: DelegationControlRegistration | undefined;
         const installed = installedHarnessPluginOptions(hostEnvironment, false, runtimeUrl);
-        const runtimePath = hostEnvironment.CODEXHOST_HOST_RUNTIME_PATH;
-        const updateCoordinator =
-          runtimePath && hasLauncherManagedUpdateRuntime(hostEnvironment, runtimePath)
-            ? createHostUpdateCoordinator({
-                hostRuntimePath: runtimePath,
-                environment: hostEnvironment,
-              })
-            : undefined;
-        const releaseAnnouncement = new HostReleaseAnnouncement(
-          fileURLToPath(runtimeUrl),
-          hostEnvironment,
-        );
         const host = new AppServerHost({
           stockCodexPath: values["stock-codex"] ?? "",
           arguments: [],
@@ -164,8 +149,6 @@ export async function runSharedHostService(
           accountControl: official.accountControl,
           modelPrices: prices,
           usageStatistics,
-          releaseAnnouncement,
-          ...(updateCoordinator ? { updateCoordinator } : {}),
           ...installed,
           ...(values.plugins
             ? { pluginRoots: [values.plugins, ...installed.pluginRoots.slice(1)] }
@@ -193,15 +176,12 @@ export async function runSharedHostService(
           hostExtensions: host.hostExtensions,
           store,
           prices,
-          releaseAnnouncement,
-          ...(updateCoordinator ? { updateCoordinator } : {}),
           delegation: () => delegation,
           register: (api: DelegationControlRegistration) => registry.register(api),
           connected: desktops,
           running: desktopRuns,
         };
         let channel: Awaited<ReturnType<typeof startClientChannelServer>> | undefined;
-        let console: Awaited<ReturnType<typeof startConsoleControlServer>> | undefined;
         let remoteListener: ReturnType<typeof createRemoteAppServerWebSocketListener> | undefined;
         const supervisor = watchRemoteListenerSupervisor({
           onLost: stop,
@@ -233,18 +213,6 @@ export async function runSharedHostService(
               respondClient: (input) => host.respondClient(input),
             },
           });
-          console = await startConsoleControlServer({
-            environment: env,
-            target: {
-              clientEvents: host.clientEvents,
-              handleConsoleRequest: (method, params) =>
-                (method.startsWith("codexhost/update/") ||
-                method.startsWith("codexhost/extensions/")
-                  ? host
-                  : ([...desktops].at(-1) ?? host)
-                ).handleConsoleRequest(method, params),
-            },
-          });
           if (remote) {
             remoteListener = createRemoteAppServerWebSocketListener({
               socketPath: remote.pipePath,
@@ -261,7 +229,7 @@ export async function runSharedHostService(
           process.removeListener("SIGTERM", stop);
           process.removeListener("SIGINT", stop);
           stop();
-          await Promise.allSettled([channel?.close(), console?.close(), remoteListener?.close()]);
+          await Promise.allSettled([channel?.close(), remoteListener?.close()]);
           try {
             await running;
             await Promise.allSettled([...desktopRuns]);

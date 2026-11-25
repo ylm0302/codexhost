@@ -15,11 +15,6 @@ import {
   DELEGATION_RUNTIME_TOKEN_ENV,
 } from "./delegation-types.js";
 import type { ModelPriceCatalog } from "./model-prices.js";
-import { RuntimeMaintenance } from "./runtime-maintenance.js";
-import { consoleEntrypoint, createHostConsoleOpener } from "./console-opener.js";
-import { createHostWebOpener } from "./web-opener.js";
-import type { HostUpdateCoordinator } from "./update-coordinator.js";
-import type { HostReleaseAnnouncement } from "./release-announcement.js";
 import {
   isDesktopContextVariable,
   withoutDesktopToolContext,
@@ -77,8 +72,6 @@ export function sharedHostDesktop(
     hostExtensions?: HostExtensionManager | undefined;
     store: ExternalThreadStore;
     prices: ModelPriceCatalog;
-    updateCoordinator?: HostUpdateCoordinator;
-    releaseAnnouncement?: HostReleaseAnnouncement;
     delegation(): DelegationControlRegistration | undefined;
     register(api: DelegationControlRegistration): (() => void) | undefined;
     connected: Set<AppServerHost>;
@@ -93,9 +86,7 @@ export function sharedHostDesktop(
     throw new Error("Desktop requires an absolute native Codex executable");
   const runtime = environment.CODEXHOST_HOST_RUNTIME_PATH;
   const runtimePath = runtime && path.isAbsolute(runtime) ? runtime : undefined;
-  const entry = runtimePath ? consoleEntrypoint(runtimePath) : null;
   const delegation = options.delegation();
-  const webOpener = createHostWebOpener(options.environment);
   const createHost = () =>
     new AppServerHost({
       stockCodexPath: options.stockCodex,
@@ -121,17 +112,6 @@ export function sharedHostDesktop(
         false,
         runtimePath ? pathToFileURL(runtimePath).href : options.runtimeUrl,
       ),
-      ...(runtimePath
-        ? {
-            runtimeMaintenance: new RuntimeMaintenance({ runtimePath, remote: false, environment }),
-          }
-        : {}),
-      ...(options.releaseAnnouncement ? { releaseAnnouncement: options.releaseAnnouncement } : {}),
-      ...(options.updateCoordinator ? { updateCoordinator: options.updateCoordinator } : {}),
-      ...(entry
-        ? { consoleOpener: createHostConsoleOpener({ entrypoint: entry, environment }) }
-        : {}),
-      ...(webOpener ? { webOpener } : {}),
       onDelegationApi: options.register,
     });
   let host: AppServerHost | undefined;

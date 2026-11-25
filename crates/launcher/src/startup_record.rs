@@ -102,17 +102,9 @@ pub fn begin() {
         desktop: None,
     });
     drop(active);
-    // Publish before the console opens; a missing runtime endpoint is expected
-    // while this Launcher is still starting Desktop.
+    // Publish early; a missing runtime endpoint is expected while this
+    // Launcher is still starting Desktop.
     finish(StartupOutcome::Starting, None);
-}
-
-/// When this process began recording its launch.
-pub fn started_at_ms() -> Option<u64> {
-    ACTIVE
-        .lock()
-        .ok()
-        .and_then(|active| active.as_ref().map(|active| active.started_at_ms))
 }
 
 pub fn stage(name: &str) {

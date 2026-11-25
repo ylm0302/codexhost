@@ -8,14 +8,13 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+
 
 const MAX_CAPTURED_STDERR_BYTES: usize = 16 * 1024;
 const STDERR_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Options {
-    pub onboarding: bool,
     pub data_dir: PathBuf,
 }
 
@@ -25,12 +24,10 @@ impl Options {
         data_env: Option<OsString>,
         home: Option<OsString>,
     ) -> Result<Self, String> {
-        let mut onboarding = false;
         let mut data_dir = None;
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             match arg.to_str() {
-                Some("--onboarding") if !onboarding => onboarding = true,
                 Some("--data-dir") if data_dir.is_none() => {
                     let path = args.next().map(PathBuf::from);
                     data_dir = Some(
@@ -40,7 +37,7 @@ impl Options {
                 }
                 _ => {
                     return Err(
-                        "Usage: codexhost-shell [--onboarding] [--data-dir <absolute path>]".into(),
+                        "Usage: codexhost-shell [--data-dir <absolute path>]".into(),
                     );
                 }
             }
@@ -57,10 +54,7 @@ impl Options {
                     .map(|path| path.join(".codexhost"))
             })
             .ok_or("Cannot locate the CodexHost data directory")?;
-        Ok(Self {
-            onboarding,
-            data_dir,
-        })
+        Ok(Self { data_dir })
     }
 
     pub fn from_env() -> Result<Self, String> {
@@ -107,19 +101,6 @@ fn find_launcher(shell: &Path, override_path: Option<PathBuf>) -> Option<PathBuf
             ]
         }))
         .find(|path| path.is_absolute() && path.is_file() && !is_same_executable(path, shell))
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum Surface {
-    NativeShell,
-    CodexDesktop,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LaunchPreferences {
-    codex_desktop_installed: bool,
 }
 
 pub(crate) struct Launcher {
@@ -182,32 +163,18 @@ impl Launcher {
         out
     }
 
-    fn is_secondary_console_error(line: &str) -> bool {
-        matches!(
-            line,
-            "codexhost launcher: codexhost console could not be started"
-                | "codexhost launcher: codexhost console returned no address"
-        )
-    }
-
     fn summarize_stderr(stderr: &[u8]) -> Option<String> {
         let text = String::from_utf8_lossy(stderr);
-        let candidates = text.lines().map(str::trim).filter(|line| {
-            !line.is_empty()
+        let mut last = None;
+        for line in text.lines().map(str::trim) {
+            if !line.is_empty()
                 && !line.starts_with("(node:")
                 && !line.starts_with("(Use `node --trace-warnings")
-                && !line.starts_with("codexhost console:")
-                && !line.starts_with("codexhost web:")
-        });
-        let mut last = None;
-        let mut last_primary = None;
-        for line in candidates {
-            last = Some(line);
-            if !Self::is_secondary_console_error(line) {
-                last_primary = Some(line);
+            {
+                last = Some(line);
             }
         }
-        let line = last_primary.or(last)?;
+        let line = last?;
         let cleaned = line
             .strip_prefix("codexhost launcher:")
             .or_else(|| line.strip_prefix("codexhost:"))
@@ -259,26 +226,6 @@ impl Launcher {
     pub fn run(&self, args: &[&str]) -> Result<(), String> {
         let _guard = self.command_lock.lock().unwrap();
         self.execute(args, false).map(|_| ())
-    }
-
-    pub fn update(&self) -> Result<String, String> {
-        let _guard = self.command_lock.lock().unwrap();
-        self.execute(&["update"], true)
-            .map(|output| String::from_utf8_lossy(&output).trim().to_owned())
-    }
-
-    pub fn codex_installed(&self) -> Result<bool, String> {
-        let output = self.execute(&["launch-prefs", "get", "--json"], true)?;
-        serde_json::from_slice::<LaunchPreferences>(&output)
-            .map(|prefs| prefs.codex_desktop_installed)
-            .map_err(|error| format!("Cannot read CodexHost launch preferences: {error}"))
-    }
-
-    pub fn open_codex(&self) -> Result<(), String> {
-        if !self.codex_installed()? {
-            return Err("Codex Desktop is not installed / 未安装官方 Codex Desktop".into());
-        }
-        self.launch_codex_desktop()
     }
 
     pub fn launch_codex_desktop(&self) -> Result<(), String> {
@@ -372,20 +319,6 @@ impl Launcher {
         result
     }
 
-    pub fn set_surface(&self, surface: Surface) -> Result<(), String> {
-        let surface = match surface {
-            Surface::NativeShell => "native-shell",
-            Surface::CodexDesktop => "codex-desktop",
-        };
-        self.run(&[
-            "launch-prefs",
-            "set",
-            "--surface",
-            surface,
-            "--onboarding-completed",
-            "true",
-        ])
-    }
 }
 
 #[cfg(test)]
@@ -408,17 +341,13 @@ mod tests {
         assert_eq!(
             parse(
                 vec![
-                    "--onboarding".into(),
                     "--data-dir".into(),
                     cli.clone().into()
                 ],
                 Some(&env)
             )
             .unwrap(),
-            Options {
-                onboarding: true,
-                data_dir: cli
-            }
+            Options { data_dir: cli }
         );
         assert_eq!(parse(vec![], Some(&env)).unwrap().data_dir, env);
         assert_eq!(
@@ -428,7 +357,6 @@ mod tests {
         for args in [
             vec!["--data-dir"],
             vec!["--data-dir", "relative"],
-            vec!["--onboarding", "--onboarding"],
             vec!["unexpected"],
         ] {
             assert!(parse(args.into_iter().map(OsString::from).collect(), None).is_err());
@@ -447,13 +375,11 @@ mod tests {
             &executable,
             r#"#!/bin/sh
 case "$1" in
-    launch-prefs) printf '%s\n' '{"codexDesktopInstalled":true}' ;;
     launch)
         printf 'ready\n'
         sleep 5
         : > "$CODEXHOST_DATA_DIR/supervisor-exited"
         ;;
-    console) test ! -e "$CODEXHOST_DATA_DIR/supervisor-exited" ;;
     *) exit 1 ;;
 esac
 "#,
@@ -466,10 +392,7 @@ esac
             command_lock: Mutex::new(()),
             stopping: AtomicBool::new(false),
         };
-        launcher.open_codex().unwrap();
-        launcher
-            .run(&["console"])
-            .expect("the next command must run before the Desktop supervisor exits");
+        launcher.launch_codex_desktop().unwrap();
     }
 
     #[test]
@@ -523,9 +446,6 @@ esac
             &executable,
             r#"#!/bin/sh
 echo "codexhost launcher: cannot activate Codex Desktop AppX package: Access is denied." >&2
-echo "" >&2
-echo "codexhost console: http://127.0.0.1:49435/?token=secret" >&2
-echo "codexhost web: http://127.0.0.1:49433/?token=secret" >&2
 exit 1
 "#,
         )
@@ -549,18 +469,6 @@ exit 1
         assert_eq!(
             Launcher::summarize_stderr(stderr).as_deref(),
             Some("Web port 4400 is in use; see http://127.0.0.1:4400/?token=[redacted]&x=1")
-        );
-        let with_post_failure_console = b"codexhost launcher: cannot install the temporary AppX environment\ncodexhost launcher: codexhost console could not be started\ncodexhost console: http://127.0.0.1:49435/?token=secret\ncodexhost web: http://127.0.0.1:49433/?token=secret\n";
-        assert_eq!(
-            Launcher::summarize_stderr(with_post_failure_console).as_deref(),
-            Some("cannot install the temporary AppX environment")
-        );
-        assert_eq!(
-            Launcher::summarize_stderr(
-                b"codexhost launcher: codexhost console could not be started\n"
-            )
-            .as_deref(),
-            Some("codexhost console could not be started")
         );
         assert_eq!(
             Launcher::summarize_stderr(

@@ -5,7 +5,6 @@ pub(crate) const APP_ORIGIN: &str = if cfg!(windows) {
 } else {
     "tauri://localhost"
 };
-pub(crate) const ONBOARDING: &str = "/onboarding.html";
 pub(crate) const LOADING: &str = "/loading.html";
 
 pub(crate) fn embedded(path: &str) -> Url {
@@ -15,12 +14,11 @@ pub(crate) fn embedded(path: &str) -> Url {
 #[derive(PartialEq, Eq, Debug)]
 pub(crate) enum Navigation {
     Embedded,
-    Web,
     Browser,
     Block,
 }
 
-pub(crate) fn classify(url: &Url, login_url: Option<&Url>) -> Navigation {
+pub(crate) fn classify(url: &Url) -> Navigation {
     let has_userinfo = !url.username().is_empty() || url.password().is_some();
     let is_app_origin = if cfg!(windows) {
         url.scheme() == "http" && url.host_str() == Some("tauri.localhost")
@@ -30,12 +28,9 @@ pub(crate) fn classify(url: &Url, login_url: Option<&Url>) -> Navigation {
         && !has_userinfo;
     if is_app_origin {
         return match url.path() {
-            ONBOARDING | LOADING => Navigation::Embedded,
+            LOADING => Navigation::Embedded,
             _ => Navigation::Block,
         };
-    }
-    if !has_userinfo && login_url.is_some_and(|login| login.origin() == url.origin()) {
-        return Navigation::Web;
     }
     match url.scheme() {
         "http" | "https" => Navigation::Browser,
@@ -64,14 +59,10 @@ window.__CODEXHOST_DESKTOP_SHELL__ = true;
   const invoke = (name, args) => window.__TAURI_INTERNALS__?.invoke?.(name, args);
 
   if (location.protocol + "//" + location.host === {APP_ORIGIN:?} &&
-      [{ONBOARDING:?}, {LOADING:?}].includes(location.pathname)) {{
+      [{LOADING:?}].includes(location.pathname)) {{
     window.__codexhostShell = Object.freeze({{
-      chooseSurface: (surface) => invoke("choose_surface", {{ surface }}),
       retry: () => invoke("retry"),
-      openConsole: () => invoke("open_console"),
       getState: () => invoke("get_state"),
-      ensureWebAccess: () => invoke("ensure_web_access"),
-      openWebBrowser: () => invoke("open_web_browser"),
     }});
   }}
 
@@ -317,26 +308,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn permits_bundled_pages_and_the_exact_live_web_origin_only() {
-        let web = Url::parse("http://127.0.0.1:4400/?token=fixture").unwrap();
+    fn permits_bundled_pages_and_blocks_other_origins() {
         for (url, expected) in [
-            (embedded(ONBOARDING), Navigation::Embedded),
             (
-                embedded("/loading.html?status=reconnecting"),
+                embedded("/loading.html?status=error"),
                 Navigation::Embedded,
             ),
             (embedded("/untrusted.html"), Navigation::Block),
-            (web.join("/path#updates").unwrap(), Navigation::Web),
             (
-                Url::parse("http://127.0.0.1:4401/").unwrap(),
-                Navigation::Browser,
-            ),
-            (
-                Url::parse("http://localhost:4400/").unwrap(),
-                Navigation::Browser,
-            ),
-            (
-                Url::parse("https://127.0.0.1:4400/").unwrap(),
+                Url::parse("http://127.0.0.1:4400/?token=fixture").unwrap(),
                 Navigation::Browser,
             ),
             (
@@ -352,9 +332,8 @@ mod tests {
                 Navigation::Block,
             ),
         ] {
-            assert_eq!(classify(&url, Some(&web)), expected, "{}", url.path());
+            assert_eq!(classify(&url), expected, "{}", url.path());
         }
-        assert_eq!(classify(&web, None), Navigation::Browser);
     }
 
     #[test]

@@ -35,9 +35,6 @@ fn production_launcher_uses_the_three_state_running_desktop_flow() {
     assert!(source.contains("completely quit it before starting codexhost"));
     assert!(!source.contains("attach_unmanaged_desktop"));
     assert!(source.contains("RunningDesktopChoice::Cancel => return Ok(())"));
-    assert!(source.contains(
-        "let result = launch_gui(options, installation, interactive);\n    services::finish_launch(false);\n    result"
-    ), "every GUI outcome, including cancellation, must join Web before returning");
 }
 
 #[test]
@@ -156,56 +153,6 @@ fn finder_launch_resolves_standard_app_resources_for_installed_codex_without_a_s
     assert!(!stderr.contains("invalid launcher arguments"));
 }
 
-#[cfg(target_os = "macos")]
-#[test]
-fn npm_launch_starts_recovery_console_without_desktop_or_bundled_node() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "codexhost npm console {} {unique}",
-        std::process::id()
-    ));
-    let bin = root.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    let installed = bin.join("codexhost");
-    fs::copy(launcher_path(), &installed).unwrap();
-    let host_runtime = root.join("host-runtime.mjs");
-    fs::write(&host_runtime, "fixture").unwrap();
-    fs::write(root.join("console-server.mjs"), "fixture").unwrap();
-    let node = root.join("npm-node");
-    let calls = root.join("calls");
-    fs::write(&node, "#!/bin/sh\nprintf '%s\n' \"$3\" >> \"$TEST_CONSOLE_CALLS\"\necho 'codexhost console: http://127.0.0.1:4399/'\n").unwrap();
-    fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let output = output_of_copied_binary(
-        Command::new(&installed)
-            .args(["launch", "--host-runtime"])
-            .arg(&host_runtime)
-            .env("HOME", &root)
-            .env("CODEXHOST_WEB_SERVICE", "0")
-            .env("CODEXHOST_DATA_DIR", root.join("data"))
-            .env("CODEXHOST_INSTALL_ROOT", root.join("missing-desktop"))
-            .env("CODEXHOST_CONSOLE", "1")
-            .env("CODEXHOST_NPM_NODE_PATH", &node)
-            .env("TEST_CONSOLE_CALLS", &calls),
-    )
-    .unwrap();
-    let calls = fs::read_to_string(calls).unwrap_or_default();
-    fs::remove_dir_all(&root).unwrap();
-
-    assert!(!output.status.success());
-    assert!(calls.lines().any(|action| action == "ensure"), "{calls}");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("bundled Shim"));
-    assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .contains("codexhost console: http://127.0.0.1:4399/")
-    );
-}
-
 #[test]
 fn help_prints_usage_to_stdout_and_succeeds() {
     for argument in ["--help", "-h", "help"] {
@@ -219,8 +166,6 @@ fn help_prints_usage_to_stdout_and_succeeds() {
         assert!(stdout.starts_with("usage:\n"), "{argument}");
         for command in [
             "codexhost --version",
-            "codexhost app [--onboarding]",
-            "codexhost launch-prefs get --json",
             "codexhost desktop-screenshot",
             "codexhost host info ...",
             "codexhost project list ...",

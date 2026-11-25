@@ -410,31 +410,6 @@ fn wait_until(deadline: Instant, mut predicate: impl FnMut() -> Result<bool>) ->
     }
 }
 
-pub(super) fn running_for_update(data: &Path) -> Result<bool> {
-    let lifecycle = Lifecycle::open(&crate::runtime_instance::existing_descriptor_path()?, false)?;
-    if lifecycle.store.is_none() && read_descriptor(&lifecycle.descriptor)?.is_none() {
-        return Ok(false);
-    }
-    let _operation = lifecycle
-        .store
-        .as_ref()
-        .map(|store| store.lock(Instant::now() + Duration::from_secs(40)))
-        .transpose()?;
-    let guard = lifecycle.launcher_guard()?;
-    match lifecycle.inspect(data, guard.is_some())? {
-        State::Legacy(descriptor) if guard.is_none() => {
-            match legacy_processes(&descriptor, data)? {
-                Some(_) => Ok(true),
-                None if port_closed(descriptor.control_port)? => Ok(false),
-                None => {
-                    Err("Legacy Desktop Controller is not a verified child of its Launcher".into())
-                }
-            }
-        }
-        State::Owned(owner, _) if guard.is_none() => Ok(owner.desktop.live()?.is_some()),
-        _ => Ok(false),
-    }
-}
 
 /// Read-only status validation for `inspect`; unlike update checks, this never waits on lifecycle locks.
 pub(super) fn launcher_pid_for_inspect(descriptor_path: &Path, data: &Path) -> Result<Option<u32>> {

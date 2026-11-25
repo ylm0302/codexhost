@@ -127,9 +127,6 @@ pub(super) fn existing_descriptor_path() -> io::Result<PathBuf> {
     Ok(crate::secure_storage::runtime_path(false)?.join(RUNTIME_DESCRIPTOR_FILE))
 }
 
-#[cfg(target_os = "macos")]
-pub(super) use default_descriptor_path as existing_descriptor_path;
-
 #[cfg(target_os = "windows")]
 pub fn default_descriptor_path() -> io::Result<PathBuf> {
     let root = env::var_os("LOCALAPPDATA")

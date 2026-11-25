@@ -1,12 +1,12 @@
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-use crate::launcher::{Launcher, Surface};
+use crate::launcher::Launcher;
 use crate::readiness::ShellReady;
-use crate::{Shell, launcher_action, show_main};
+use crate::{Shell, launcher_action, launch_codex_desktop};
 
 fn run_action(
     app: &AppHandle,
@@ -25,40 +25,6 @@ fn run_action(
             }
         }
     });
-}
-
-fn update(app: &AppHandle) {
-    let shell = app.state::<Shell>();
-    if shell.launcher.is_stopping() {
-        return;
-    }
-    let prompt = if shell.locale.starts_with("zh") {
-        "检查并安装可用的 CodexHost 更新？"
-    } else {
-        "Check for and install available CodexHost updates?"
-    };
-    let launcher = shell.launcher.clone();
-    let app = app.clone();
-    app.dialog()
-        .message(prompt)
-        .title("CodexHost")
-        .buttons(MessageDialogButtons::OkCancel)
-        .show(move |confirmed| {
-            if confirmed {
-                tauri::async_runtime::spawn(async move {
-                    let (message, kind) = match launcher_action(launcher, Launcher::update).await {
-                        Ok(message) if message.is_empty() => return,
-                        Ok(message) => (message, MessageDialogKind::Info),
-                        Err(message) => (message, MessageDialogKind::Error),
-                    };
-                    app.dialog()
-                        .message(message)
-                        .title("CodexHost")
-                        .kind(kind)
-                        .show(|_| {});
-                });
-            }
-        });
 }
 
 fn quit(app: &AppHandle) {
@@ -88,48 +54,16 @@ fn quit(app: &AppHandle) {
 pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
     let label = |zh, en| if locale.starts_with("zh") { zh } else { en };
     let item = |id, text| MenuItem::with_id(app, id, text, true, None::<&str>);
-    let show = item(
-        "show",
-        label("打开 CodexHost 窗口", "Open CodexHost Window"),
-    )?;
     let official = item(
         "official",
         label("打开官方 Codex Desktop", "Open Official Codex Desktop"),
     )?;
-    let connect = item("connect", label("手机与远程连接", "Phone & Remote Access"))?;
-    let native_default = item("native-default", label("自有桌面窗口", "CodexHost Window"))?;
-    let official_default = item(
-        "official-default",
-        label("官方 Codex Desktop", "Official Codex Desktop"),
-    )?;
-    let preferences = Submenu::with_items(
-        app,
-        label("默认启动方式", "Default Launch Surface"),
-        true,
-        &[&native_default, &official_default],
-    )?;
-    let console = item("console", label("诊断与日志", "Diagnostics & Logs"))?;
-    let update_item = item("update", label("检查更新", "Check for Updates"))?;
     let quit_item = item(
         "quit",
         label("完全退出 CodexHost", "Quit CodexHost & Stop Services"),
     )?;
-    let first_separator = PredefinedMenuItem::separator(app)?;
-    let second_separator = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            &show,
-            &official,
-            &first_separator,
-            &connect,
-            &preferences,
-            &second_separator,
-            &console,
-            &update_item,
-            &quit_item,
-        ],
-    )?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&official, &separator, &quit_item])?;
     TrayIconBuilder::with_id("codexhost")
         .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
         .tooltip("CodexHost")
@@ -142,21 +76,11 @@ pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
                 ..
             } = event
             {
-                show_main(tray.app_handle(), None);
+                launch_codex_desktop(tray.app_handle());
             }
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "show" => show_main(app, None),
-            "official" => run_action(app, Launcher::open_codex),
-            "connect" => show_main(app, Some("connect-devices")),
-            "native-default" => {
-                run_action(app, |launcher| launcher.set_surface(Surface::NativeShell))
-            }
-            "official-default" => {
-                run_action(app, |launcher| launcher.set_surface(Surface::CodexDesktop))
-            }
-            "console" => run_action(app, |launcher| launcher.run(&["console"])),
-            "update" => update(app),
+            "official" => run_action(app, Launcher::launch_codex_desktop),
             "quit" => quit(app),
             _ => (),
         })

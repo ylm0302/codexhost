@@ -1,9 +1,7 @@
 #![forbid(unsafe_code)]
 
-mod active_update;
 mod autostart;
 mod compatibility;
-mod console;
 mod desktop_attachment;
 #[cfg(unix)]
 mod desktop_lifecycle;
@@ -13,23 +11,20 @@ mod desktop_path_overrides;
 mod desktop_shell;
 mod host_service;
 mod installation_layout;
-mod launch_preferences;
 mod native_harness_broker;
 mod runtime_instance;
 #[cfg(unix)]
 mod secure_storage;
-mod service_update;
 mod services;
 mod startup_record;
 mod system_proxy_environment;
-mod web_service;
 
 use std::env;
 use std::error::Error;
 use std::ffi::OsString;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 use std::fmt::{self, Display, Formatter};
-use std::io::{IsTerminal, Read, Write};
+use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "windows")]
@@ -39,9 +34,6 @@ use std::sync::{OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-use active_update::start_pending_update;
-use active_update::update_waiting_for_launcher_exit;
 #[cfg(target_os = "windows")]
 use codexhost_platform::{
     APPX_RESUME_ARGUMENT, DesktopProcess, launch_desktop, resume_packaged_application,
@@ -53,7 +45,7 @@ use codexhost_platform::{
     spawn_supervised,
 };
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-use codexhost_platform::{DesktopSession, launch_desktop_session};
+use codexhost_platform::launch_desktop_session;
 #[cfg(target_os = "windows")]
 use codexhost_platform::{
     RunningDesktopChoice, hide_console_window, process_executable_path, process_exists,
@@ -70,11 +62,10 @@ use desktop_attachment::{
 use desktop_attachment::{
     LauncherOwnership, RuntimeControl, acquire_launcher_ownership, allocate_runtime_control,
 };
+use installation_layout::InstalledResources;
+use native_harness_broker::run_native_harness_broker_cli;
 #[cfg(unix)]
 use desktop_lifecycle::Lifecycle;
-use installation_layout::InstalledResources;
-use launch_preferences::{Preferences, Surface};
-use native_harness_broker::run_native_harness_broker_cli;
 use runtime_instance::default_descriptor_path;
 #[cfg(target_os = "windows")]
 use runtime_instance::{
@@ -164,15 +155,9 @@ const USAGE: &str = "usage:
   codexhost --help
   codexhost --version
   codexhost inspect [--json] [--custom-install <absolute-directory>]
-  codexhost app [--onboarding]
-  codexhost launch-prefs get --json
-  codexhost launch-prefs set --surface <native-shell|codex-desktop> [--onboarding-completed true|false]
-  codexhost web [--background] [--connect-devices] [--host <address>] [--port <port>] [--public-url <url>] [--trusted-proxy <addresses>] [--relay <control-host>]
   codexhost stop
   codexhost status
   codexhost autostart on|off|status
-  codexhost console
-  codexhost update
   codexhost launch [--windows-direct] [--shim <absolute-file>] [--node <absolute-file>] [--host-runtime <absolute-file>] [--desktop-controller <absolute-file>] [--renderer <absolute-file>] [--pi <absolute-file>] [--custom-install <absolute-directory>]
   codexhost desktop-screenshot
   codexhost broker install|status|stop|uninstall
@@ -290,7 +275,6 @@ fn emit_ready_line(output: &mut impl Write) -> std::io::Result<()> {
 fn notify_ready_and_detach() -> Result<(), Box<dyn Error>> {
     startup_trace("publishing ready");
     startup_record::finish(StartupOutcome::Ready, None);
-    console::show_for_launch(None);
     emit_ready_line(&mut std::io::stdout())?;
     codexhost_platform::detach_from_terminal()?;
     Ok(())
@@ -372,7 +356,7 @@ fn discover_desktop(
 
 fn inspect(custom_install_root: Option<&Path>, json: bool) -> Result<(), Box<dyn Error>> {
     if json {
-        let document = console::inspect_json(discover_desktop(custom_install_root))?;
+        let document = inspect_json(discover_desktop(custom_install_root))?;
         println!("{}", serde_json::to_string(&document)?);
         return Ok(());
     }
@@ -382,14 +366,115 @@ fn inspect(custom_install_root: Option<&Path>, json: bool) -> Result<(), Box<dyn
     Ok(())
 }
 
+const INSPECT_SCHEMA_VERSION: u8 = 1;
+
+fn desktop_json(installation: &DesktopInstallation, process_ids: &[u32]) -> serde_json::Value {
+    use serde_json::json;
+    let (platform, identity) = match &installation.identity {
+        DesktopIdentity::WindowsPackage {
+            package_name,
+            package_family_name,
+            appx_activation,
+        } => (
+            "windows",
+            json!({
+                "packageName": package_name,
+                "packageFamilyName": package_family_name,
+                "appxActivation": appx_activation.as_ref().map(|identity| {
+                    json!({
+                        "packageFullName": identity.package_full_name,
+                        "appUserModelId": identity.app_user_model_id,
+                    })
+                }),
+            }),
+        ),
+        DesktopIdentity::MacOsBundle { bundle_identifier } => {
+            ("macos", json!({ "bundleIdentifier": bundle_identifier }))
+        }
+        DesktopIdentity::LinuxPackage {
+            package_name,
+            brand,
+            flavor,
+        } => (
+            "linux",
+            json!({ "packageName": package_name, "brand": brand, "flavor": flavor }),
+        ),
+    };
+    json!({
+        "platform": platform,
+        "identity": identity,
+        "version": installation.version,
+        "build": installation.build,
+        "installRoot": installation.install_root.display().to_string(),
+        "processIds": process_ids,
+    })
+}
+
+fn runtime_json() -> serde_json::Value {
+    use serde_json::json;
+    let Ok(descriptor_path) = default_descriptor_path() else {
+        return json!({ "descriptorPath": null, "running": false, "launcherPid": null });
+    };
+    let Some(data) = startup_record::data_directory() else {
+        return json!({
+            "descriptorPath": descriptor_path.display().to_string(),
+            "running": false,
+            "launcherPid": null,
+        });
+    };
+    runtime_json_at(&descriptor_path, &data)
+}
+
+fn runtime_json_at(descriptor_path: &Path, data: &Path) -> serde_json::Value {
+    use serde_json::json;
+    #[cfg(unix)]
+    let launcher_pid = desktop_lifecycle::launcher_pid_for_inspect(descriptor_path, data)
+        .ok()
+        .flatten();
+    #[cfg(not(unix))]
+    let launcher_pid = desktop_attachment::managed_processes_at(descriptor_path, data)
+        .ok()
+        .flatten()
+        .map(|(launcher, _)| launcher.id);
+    json!({
+        "descriptorPath": descriptor_path.display().to_string(),
+        "running": launcher_pid.is_some(),
+        "launcherPid": launcher_pid,
+    })
+}
+
+/// Machine-readable `inspect`. A missing Codex Desktop is reported in the
+/// document rather than as a command failure.
+fn inspect_json(
+    discovered: Result<DesktopInstallation, Box<dyn Error>>,
+) -> Result<serde_json::Value, Box<dyn Error>> {
+    use serde_json::{Value, json};
+    let (desktop, desktop_error) = match discovered {
+        Ok(installation) => {
+            let process_ids =
+                codexhost_platform::desktop_process_ids_for_installation(&installation)
+                    .unwrap_or_default();
+            (desktop_json(&installation, &process_ids), Value::Null)
+        }
+        Err(error) => (Value::Null, Value::String(error.to_string())),
+    };
+    Ok(json!({
+        "schemaVersion": INSPECT_SCHEMA_VERSION,
+        "launcherVersion": env!("CARGO_PKG_VERSION"),
+        "launcherExecutable": env::current_exe()?.canonicalize()?.display().to_string(),
+        "desktop": desktop,
+        "desktopError": desktop_error,
+        "runtime": runtime_json(),
+    }))
+}
+
 #[derive(Debug)]
 struct LaunchOptions {
-    update_recovery: bool,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     windows_direct: bool,
     shim: Option<PathBuf>,
     node: Option<PathBuf>,
     host_runtime: Option<PathBuf>,
-    web_runtime: Option<PathBuf>,
     desktop_controller: Option<PathBuf>,
     renderer_extension: Option<PathBuf>,
     pi: Option<PathBuf>,
@@ -415,12 +500,10 @@ fn required_path(arguments: &[String], index: &mut usize, option: &str) -> Resul
 }
 
 fn parse_launch_options(arguments: &[String]) -> Result<LaunchOptions, String> {
-    let mut update_recovery = false;
     let mut windows_direct = false;
     let mut shim = None;
     let mut node = None;
     let mut host_runtime = None;
-    let mut web_runtime = None;
     let mut desktop_controller = None;
     let mut renderer_extension = None;
     let mut pi = None;
@@ -428,15 +511,11 @@ fn parse_launch_options(arguments: &[String]) -> Result<LaunchOptions, String> {
     let mut index = 0;
     while index < arguments.len() {
         match arguments[index].as_str() {
-            "--update-recovery" => update_recovery = true,
             "--windows-direct" => windows_direct = true,
             "--shim" => shim = Some(required_path(arguments, &mut index, "--shim")?),
             "--node" => node = Some(required_path(arguments, &mut index, "--node")?),
             "--host-runtime" => {
                 host_runtime = Some(required_path(arguments, &mut index, "--host-runtime")?)
-            }
-            "--web-runtime" => {
-                web_runtime = Some(required_path(arguments, &mut index, "--web-runtime")?)
             }
             "--desktop-controller" => {
                 desktop_controller = Some(required_path(
@@ -464,12 +543,10 @@ fn parse_launch_options(arguments: &[String]) -> Result<LaunchOptions, String> {
         return Err("--windows-direct is supported on Windows only".into());
     }
     Ok(LaunchOptions {
-        update_recovery,
         windows_direct,
         shim,
         node,
         host_runtime,
-        web_runtime,
         desktop_controller,
         renderer_extension,
         pi,
@@ -793,43 +870,6 @@ fn wait_for_desktop_exit(
     }
 }
 
-fn should_stop_desktop_for_update(helper_started: bool) -> bool {
-    if helper_started {
-        return true;
-    }
-    match update_waiting_for_launcher_exit() {
-        Ok(waiting) => waiting,
-        Err(error) => {
-            eprintln!("codexhost launcher: pending update exit state could not be read: {error}");
-            false
-        }
-    }
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn stop_managed_desktop_for_update(
-    desktop: &mut DesktopSession,
-    controller: &mut SupervisedChild,
-) -> Result<(), Box<dyn Error>> {
-    let controller_result = stop_desktop_controller(controller);
-    desktop.shutdown(Duration::from_secs(2))?;
-    controller_result?;
-    desktop.cleanup_escaped(Duration::from_secs(2))?;
-    desktop.disarm_cleanup();
-    Ok(())
-}
-
-#[cfg(target_os = "windows")]
-fn stop_managed_desktop_for_update(
-    desktop: &mut DesktopProcess,
-    controller: &mut SupervisedChild,
-) -> Result<(), Box<dyn Error>> {
-    let _ = stop_desktop_controller(controller);
-    let _ = desktop.kill();
-    let _ = desktop.wait();
-    Ok(())
-}
-
 fn stop_desktop_controller(controller: &mut SupervisedChild) -> Result<(), Box<dyn Error>> {
     if let Some(status) = controller.try_wait()? {
         controller.disarm_cleanup();
@@ -917,7 +957,12 @@ fn supervise_desktop(
     let controller_ready =
         wait_for_controller_ready(&mut controller, Duration::from_secs(120), stopping);
     if stopping()? {
-        return stop_managed_desktop_for_update(&mut desktop, &mut controller);
+        let controller_result = stop_desktop_controller(&mut controller);
+        desktop.shutdown(Duration::from_secs(2))?;
+        controller_result?;
+        desktop.cleanup_escaped(Duration::from_secs(2))?;
+        desktop.disarm_cleanup();
+        return Ok(());
     }
     controller_ready?;
     startup_trace("Desktop Controller ready");
@@ -930,7 +975,12 @@ fn supervise_desktop(
         stopping,
     );
     if stopping()? {
-        return stop_managed_desktop_for_update(&mut desktop, &mut controller);
+        let controller_result = stop_desktop_controller(&mut controller);
+        desktop.shutdown(Duration::from_secs(2))?;
+        controller_result?;
+        desktop.cleanup_escaped(Duration::from_secs(2))?;
+        desktop.disarm_cleanup();
+        return Ok(());
     }
     if !host_ready? {
         let _ = stop_desktop_controller(&mut controller);
@@ -941,20 +991,15 @@ fn supervise_desktop(
     runtime_instance::write_descriptor(descriptor_path, &descriptor)?;
     startup_trace("runtime descriptor published");
     notify_ready_and_detach()?;
-    #[cfg(target_os = "macos")]
-    let mut started_update_request = None;
     let mut last_desktop_tree_refresh = Instant::now();
     loop {
-        #[cfg(target_os = "macos")]
-        if let Err(error) = start_pending_update(&mut started_update_request) {
-            eprintln!("codexhost launcher: pending update could not be started: {error}");
-        }
-        #[cfg(target_os = "macos")]
-        let helper_started = started_update_request.is_some();
-        #[cfg(target_os = "linux")]
-        let helper_started = false;
-        if stopping()? || should_stop_desktop_for_update(helper_started) {
-            return stop_managed_desktop_for_update(&mut desktop, &mut controller);
+        if stopping()? {
+            let controller_result = stop_desktop_controller(&mut controller);
+            desktop.shutdown(Duration::from_secs(2))?;
+            controller_result?;
+            desktop.cleanup_escaped(Duration::from_secs(2))?;
+            desktop.disarm_cleanup();
+            return Ok(());
         }
         if let Some(status) = controller.try_wait()? {
             let _ = desktop.shutdown(Duration::from_secs(2));
@@ -1103,20 +1148,7 @@ fn supervise_desktop(
     };
     startup_trace("runtime descriptor published");
     notify_ready_and_detach()?;
-    let mut started_update_request = None;
     loop {
-        if let Err(error) = start_pending_update(&mut started_update_request) {
-            eprintln!("codexhost launcher: pending update could not be started: {error}");
-        }
-        if should_stop_desktop_for_update(started_update_request.is_some()) {
-            if let Err(error) = stop_managed_desktop_for_update(&mut desktop, &mut controller) {
-                eprintln!(
-                    "codexhost launcher: managed Desktop could not be stopped for update: {error}"
-                );
-            } else {
-                return Ok(());
-            }
-        }
         if let Some(status) = controller.try_wait()? {
             if let Some(desktop_status) =
                 wait_for_desktop_exit(&mut desktop, Duration::from_secs(1))?
@@ -1200,14 +1232,6 @@ fn desktop_environment(
         environment.push((OsString::from("CODEXHOST_DEV_VERSION"), version));
     }
     environment.extend(npm_update_runtime_environment(env::vars_os()));
-    if let Ok(value) = env::var("CODEXHOST_WEB_SERVICE")
-        && matches!(value.as_str(), "0" | "1")
-    {
-        environment.push((
-            OsString::from("CODEXHOST_WEB_SERVICE"),
-            OsString::from(value),
-        ));
-    }
     environment.extend(desktop_path_overrides::forwarded(env::vars_os()));
     #[cfg(target_os = "linux")]
     environment.extend(linux_wayland_runtime_environment(env::vars_os()));
@@ -1309,7 +1333,6 @@ fn force_stop_external_desktop(
 
 fn launch(options: LaunchOptions) -> Result<(), Box<dyn Error>> {
     autostart::refresh();
-    start_launch_console(&options);
     #[cfg(target_os = "windows")]
     let installation = if options.windows_direct {
         codexhost_platform::discover_registered_codex_desktop().map_err(Into::into)
@@ -1326,51 +1349,7 @@ fn launch_official_desktop(
     installation: Result<DesktopInstallation, Box<dyn Error>>,
     interactive: bool,
 ) -> Result<(), Box<dyn Error>> {
-    if options.update_recovery {
-        services::prepare_host_for_update(
-            &options,
-            installation
-                .as_ref()
-                .ok()
-                .map(|desktop| desktop.install_root.as_path()),
-        )?;
-    }
-    if !options.windows_direct
-        && services::web_enabled()
-        && installation.as_ref().is_err_and(|error| {
-            matches!(
-                error.downcast_ref::<codexhost_platform::PlatformError>(),
-                Some(codexhost_platform::PlatformError::NotFound(_))
-            )
-        })
-    {
-        println!("Codex Desktop is not installed; opening Web instead");
-        let open_browser = console::presentation() != Some(console::Presentation::Print);
-        match services::open_for_launch(&options, open_browser) {
-            Ok(()) => {
-                startup_record::finish(StartupOutcome::Ready, None);
-                console::show_for_launch(None);
-                emit_ready_line(&mut std::io::stdout())?;
-                return Ok(());
-            }
-            Err(error) => {
-                eprintln!("Web startup failed: {error}");
-                return launch_gui(options, installation, interactive);
-            }
-        }
-    }
-    if services::web_enabled() {
-        services::start_for_launch(
-            &options,
-            installation
-                .as_ref()
-                .ok()
-                .map(|desktop| desktop.install_root.as_path()),
-        );
-    }
-    let result = launch_gui(options, installation, interactive);
-    services::finish_launch(false);
-    result
+    launch_gui(options, installation, interactive)
 }
 
 fn prepare_gui(
@@ -1444,7 +1423,6 @@ fn launch_gui(
             LauncherOwnership::Attached => {
                 startup_trace("attached to existing controlled Desktop");
                 startup_record::finish(StartupOutcome::Attached, None);
-                console::show_for_launch(None);
                 return Ok(());
             }
         }
@@ -1544,7 +1522,6 @@ fn launch_gui(
                 continue;
             }
             Ok(()) => {
-                console::stop_for_launch();
                 return Ok(());
             }
             Err(error) => return Err(error),
@@ -1560,7 +1537,6 @@ fn launch_gui(
 ) -> Result<(), Box<dyn Error>> {
     let (options, installation) = prepare_gui(options, installation)?;
     let data = startup_record::data_directory().ok_or("User data directory is unavailable")?;
-    service_update::ensure_start_allowed(&data)?;
     let (_launcher_guard, operation) =
         match acquire_launcher_ownership(&installation, Duration::from_secs(120), &data)? {
             LauncherOwnership::Acquired(guard, operation) => {
@@ -1570,12 +1546,10 @@ fn launch_gui(
             LauncherOwnership::Attached => {
                 startup_trace("attached to existing controlled Desktop");
                 startup_record::finish(StartupOutcome::Attached, None);
-                console::show_for_launch(None);
                 return Ok(());
             }
         };
 
-    service_update::ensure_start_allowed(&data)?;
     let descriptor_path = default_descriptor_path()?;
     let recovered = Lifecycle::open(&descriptor_path, true)?.reconcile(
         &data,
@@ -1597,7 +1571,6 @@ fn launch_gui(
     }
     #[cfg(target_os = "linux")]
     let _ = recovered;
-    service_update::ensure_start_allowed(&data)?;
     let (control, environment) = gui_controls(&options, &descriptor_path)?;
     let result = supervise_desktop(
         &installation,
@@ -1609,73 +1582,24 @@ fn launch_gui(
         &data,
     );
     if result.is_ok() {
-        console::stop_for_launch();
+        return Ok(());
     }
     result
-}
-
-fn start_launch_console(options: &LaunchOptions) {
-    // Recovery needs only Node and the console entrypoint, not a complete
-    // Desktop resource set. Resolve those paths before validating the rest.
-    if let Ok(installed) = InstalledResources::from_current_executable() {
-        #[cfg(target_os = "macos")]
-        let default_node = macos_default_node(None, installed.node, env::var_os(NPM_NODE_PATH_ENV));
-        #[cfg(not(target_os = "macos"))]
-        let default_node = default_node_with_npm(installed.node, env::var_os(NPM_NODE_PATH_ENV));
-        console::start_for_launch(console::console_command_for(
-            options.node.as_deref().unwrap_or(&default_node),
-            options
-                .host_runtime
-                .as_deref()
-                .unwrap_or(&installed.host_runtime),
-            &installed.console_server,
-        ));
-    }
-}
-
-fn run_console_command(action: &str) -> Result<(), Box<dyn Error>> {
-    let installed = InstalledResources::from_current_executable()?;
-    if !installed.console_server.is_file() {
-        return Err(format!(
-            "bundled console is missing: {}",
-            installed.console_server.display()
-        )
-        .into());
-    }
-    let command = console::ConsoleCommand {
-        node: default_node_with_npm(installed.node, env::var_os(NPM_NODE_PATH_ENV)),
-        console_server: installed.console_server,
-    };
-    if console::run(&command, action)? {
-        Ok(())
-    } else {
-        Err(format!("codexhost {action} failed").into())
-    }
-}
-
-fn launch_presentation(arguments: &[String], terminal: bool) -> console::Presentation {
-    match arguments.first().map(String::as_str) {
-        Some("launch") => console::Presentation::Print,
-        None | Some("app") if terminal => console::Presentation::Print,
-        _ => console::Presentation::Browser,
-    }
 }
 
 fn is_launch_command(arguments: &[String]) -> bool {
     matches!(
         arguments.first().map(String::as_str),
-        None | Some(START_MENU_ARGUMENT | "launch" | "app")
+        None | Some(START_MENU_ARGUMENT | "launch")
     )
 }
 
 fn default_launch_options() -> LaunchOptions {
     LaunchOptions {
-        update_recovery: false,
         windows_direct: false,
         shim: None,
         node: None,
         host_runtime: None,
-        web_runtime: None,
         desktop_controller: None,
         renderer_extension: None,
         pi: None,
@@ -1683,76 +1607,14 @@ fn default_launch_options() -> LaunchOptions {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum DesktopRoute {
-    CodexDesktop,
-    App,
-    Onboarding,
-    RememberNative,
-    CodexUnavailable,
-}
-
-fn desktop_route(
-    preferences: Option<Preferences>,
-    codex_installed: bool,
-    shell_available: bool,
-) -> DesktopRoute {
-    if shell_available {
-        return DesktopRoute::Onboarding;
-    }
-    match preferences.filter(|prefs| prefs.onboarding_completed) {
-        Some(prefs) => match prefs.default_desktop_surface {
-            Surface::NativeShell => DesktopRoute::App,
-            Surface::CodexDesktop if codex_installed => DesktopRoute::CodexDesktop,
-            Surface::CodexDesktop => DesktopRoute::CodexUnavailable,
-        },
-        None if !codex_installed => DesktopRoute::RememberNative,
-        None => DesktopRoute::CodexDesktop,
-    }
-}
-
-fn launch_app(shell: Option<&Path>, onboarding: bool) -> Result<(), Box<dyn Error>> {
-    services::open_app(shell, onboarding)?;
-    startup_record::finish(StartupOutcome::Ready, None);
-    console::show_for_launch(None);
-    Ok(())
-}
-
 fn launch_default(interactive: bool) -> Result<(), Box<dyn Error>> {
-    if !services::graphical_session() {
-        services::run("web", &[])?;
-        startup_record::finish(StartupOutcome::Ready, None);
-        return Ok(());
-    }
     let options = default_launch_options();
     autostart::refresh();
-    start_launch_console(&options);
-    let data = startup_record::data_directory().ok_or("User data directory is unavailable")?;
-    let preferences = Preferences::read(&data)?;
     let installation = discover_desktop(None);
-    let installed = InstalledResources::from_current_executable()?;
-    let shell = installed.desktop_shell.as_deref();
-    match desktop_route(preferences, installation.is_ok(), shell.is_some()) {
-        DesktopRoute::CodexDesktop => launch_official_desktop(options, installation, interactive),
-        DesktopRoute::App => launch_app(shell, false),
-        DesktopRoute::Onboarding => launch_app(shell, true),
-        DesktopRoute::RememberNative => {
-            Preferences::new(Surface::NativeShell, true).save(&data)?;
-            if shell.is_none() {
-                eprintln!("Codex Desktop is not installed; opening Web instead");
-            }
-            launch_app(shell, false)
-        }
-        DesktopRoute::CodexUnavailable => {
-            let fallback = if shell.is_some() {
-                "the codexhost desktop shell"
-            } else {
-                "Web"
-            };
-            eprintln!("Your default Codex Desktop could not be found; opening {fallback} instead");
-            launch_app(shell, false)
-        }
+    if !services::graphical_session() {
+        return Err("codexhost requires a graphical session to launch Codex Desktop".into());
     }
+    launch_official_desktop(options, installation, interactive)
 }
 
 fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
@@ -1772,18 +1634,6 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some(START_MENU_ARGUMENT) if arguments.len() == 1 => launch_default(true),
-        Some("launch-prefs") => launch_preferences::run(&arguments[1..]),
-        Some("app") => {
-            let onboarding = match &arguments[1..] {
-                [] => false,
-                [flag] if flag == "--onboarding" => true,
-                _ => return Err("usage: codexhost app [--onboarding]".into()),
-            };
-            autostart::refresh();
-            start_launch_console(&default_launch_options());
-            let installed = InstalledResources::from_current_executable()?;
-            launch_app(installed.desktop_shell.as_deref(), onboarding)
-        }
         Some("inspect") => {
             let options = parse_inspect_options(&arguments[1..])?;
             let custom_install_root = options
@@ -1792,14 +1642,8 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
                 .transpose()?;
             inspect(custom_install_root.as_deref(), options.json)
         }
-        Some(action @ ("web" | "stop" | "status" | "stop-for-update")) => {
-            services::run(action, &arguments[1..])
-        }
+        Some(action @ ("stop" | "status")) => services::run(action, &arguments[1..]),
         Some("autostart") => autostart::run(&arguments[1..]),
-        Some("console") if arguments.len() == 1 => run_console_command("open"),
-        Some("update") if arguments.len() == 1 => run_console_command("update"),
-        Some("update") => Err("update accepts no arguments".into()),
-        Some("console") => Err("console accepts no arguments".into()),
         Some("launch") => launch(parse_launch_options(&arguments[1..])?),
         Some("open-file") if arguments.len() == 2 => {
             let path = PathBuf::from(&arguments[1]).canonicalize()?;
@@ -1838,7 +1682,6 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             run_delegation_cli(arguments)
         }
         Some("host") => host_service::run(&arguments[1..]),
-        Some("web-service") => web_service::run(&arguments[1..]),
         Some("proxy-environment") if arguments.len() == 1 => {
             system_proxy_environment::print_proxy_environment()
         }
@@ -1868,33 +1711,19 @@ fn main() -> ExitCode {
     let launching = is_launch_command(&arguments);
     if launching {
         startup_record::begin();
-        let headless_app = arguments.first().is_some_and(|argument| argument == "app")
-            && !services::graphical_session();
-        console::set_presentation(launch_presentation(
-            &arguments,
-            std::io::stdin().is_terminal()
-                || std::io::stdout().is_terminal()
-                || std::io::stderr().is_terminal()
-                || env::var_os("SSH_CONNECTION").is_some()
-                || env::var_os("SSH_TTY").is_some()
-                || headless_app,
-        ));
     }
     match run(&arguments) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let message = format!("codexhost launcher: {error}");
             eprintln!("{message}");
-            let console_opened = launching && {
+            if launching {
                 startup_record::finish(StartupOutcome::Failed, Some(&error.to_string()));
-                console::show_for_launch(Some("startup-failure"))
-            };
+            }
             #[cfg(target_os = "windows")]
-            if start_menu_launch && !console_opened {
+            if start_menu_launch {
                 show_error_dialog(&message);
             }
-            #[cfg(not(target_os = "windows"))]
-            let _ = console_opened;
             ExitCode::FAILURE
         }
     }
@@ -1994,54 +1823,11 @@ mod tests {
     }
 
     #[test]
-    fn launch_presentation_keeps_terminal_and_installer_entrypoints_distinct() {
-        use super::console::Presentation::{Browser, Print};
-        assert_eq!(super::launch_presentation(&[], false), Browser);
-        assert_eq!(super::launch_presentation(&[], true), Print);
-        assert_eq!(super::launch_presentation(&["launch".into()], false), Print);
-        assert_eq!(super::launch_presentation(&["app".into()], false), Browser);
-        assert_eq!(super::launch_presentation(&["app".into()], true), Print);
-        assert_eq!(
-            super::launch_presentation(&[super::START_MENU_ARGUMENT.into()], true),
-            Browser
-        );
-    }
-
-    #[test]
-    fn default_desktop_routes_follow_preferences_and_available_entrypoints() {
-        use super::DesktopRoute::*;
-        use super::{Preferences, Surface, desktop_route};
-
-        let native = Some(Preferences::new(Surface::NativeShell, true));
-        let codex = Some(Preferences::new(Surface::CodexDesktop, true));
-        let incomplete = Some(Preferences::new(Surface::CodexDesktop, false));
-        for (prefs, installed, shell, expected) in [
-            (None, false, true, Onboarding),
-            (None, false, false, RememberNative),
-            (None, true, true, Onboarding),
-            (None, true, false, CodexDesktop),
-            (incomplete, false, true, Onboarding),
-            (incomplete, true, true, Onboarding),
-            (native, true, true, Onboarding),
-            (native, true, false, App),
-            (codex, true, true, Onboarding),
-            (codex, true, false, CodexDesktop),
-            (codex, false, true, Onboarding),
-            (codex, false, false, CodexUnavailable),
-        ] {
-            assert_eq!(desktop_route(prefs, installed, shell), expected);
-        }
-    }
-
-    #[test]
-    fn app_is_a_launch_command_but_launch_preferences_is_not() {
-        assert!(super::is_launch_command(&[
-            "app".into(),
-            "--onboarding".into()
-        ]));
+    fn launch_is_a_launch_command_but_inspect_is_not() {
+        assert!(super::is_launch_command(&["launch".into()]));
+        assert!(super::is_launch_command(&[]));
         assert!(!super::is_launch_command(&[
-            "launch-prefs".into(),
-            "get".into(),
+            "inspect".into(),
             "--json".into()
         ]));
     }
@@ -2124,12 +1910,10 @@ mod tests {
         for node in [None, Some(executable.clone())] {
             let expected = node.clone().unwrap_or_else(|| desktop_node.clone());
             let options = super::LaunchOptions {
-                update_recovery: false,
                 windows_direct: false,
                 shim: Some(executable.clone()),
                 node,
                 host_runtime: Some(executable.clone()),
-                web_runtime: None,
                 desktop_controller: Some(executable.clone()),
                 renderer_extension: Some(executable.clone()),
                 pi: None,

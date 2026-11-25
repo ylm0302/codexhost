@@ -11,10 +11,8 @@ pub struct InstalledResources {
     pub shim: PathBuf,
     pub node: PathBuf,
     pub host_runtime: PathBuf,
-    pub web_runtime: PathBuf,
     pub desktop_controller: PathBuf,
     pub renderer_extension: PathBuf,
-    pub console_server: PathBuf,
     pub desktop_shell: Option<PathBuf>,
 }
 
@@ -106,10 +104,8 @@ impl InstalledResources {
                 .join("runtime")
                 .join(format!("node{executable_suffix}")),
             host_runtime: resource_root.join("app/host-runtime.mjs"),
-            web_runtime: resource_root.join("app/web-server.mjs"),
             desktop_controller: resource_root.join("app/desktop-controller.mjs"),
             renderer_extension: resource_root.join("app/renderer-extension.js"),
-            console_server: resource_root.join("app/console-server.mjs"),
             desktop_shell,
         })
     }
@@ -139,23 +135,14 @@ impl InstalledResources {
         ]
         .into_iter()
         .find(|path| path.is_file());
-        let packed_web_runtime =
-            repository_root.join("packages/web-server/dist/codexhost-web/app/server.mjs");
-        let web_runtime = if packed_web_runtime.is_file() {
-            packed_web_runtime
-        } else {
-            repository_root.join("packages/web-server/dist/main.js")
-        };
         Some(Self {
             shim: build_directory.join(format!("codexhost-shim{executable_suffix}")),
             node,
             host_runtime,
-            web_runtime,
             desktop_controller: repository_root
                 .join("packages/desktop-control/dist/release-main.js"),
             renderer_extension: repository_root
                 .join("packages/renderer-extension/dist/production.js"),
-            console_server: repository_root.join("packages/console-server/dist/main.js"),
             desktop_shell,
         })
     }
@@ -203,10 +190,8 @@ mod tests {
                     .join("runtime")
                     .join(format!("node{}", env::consts::EXE_SUFFIX)),
                 host_runtime: root.join("app/host-runtime.mjs"),
-                web_runtime: root.join("app/web-server.mjs"),
                 desktop_controller: root.join("app/desktop-controller.mjs"),
                 renderer_extension: root.join("app/renderer-extension.js"),
-                console_server: root.join("app/console-server.mjs"),
                 desktop_shell: None,
             }
         );
@@ -243,10 +228,8 @@ mod tests {
                     .join(format!("codexhost-shim{}", env::consts::EXE_SUFFIX)),
                 node: PathBuf::from(format!("node{}", env::consts::EXE_SUFFIX)),
                 host_runtime: root.join("packages/host-runtime/dist/main.js"),
-                web_runtime: root.join("packages/web-server/dist/main.js"),
                 desktop_controller: root.join("packages/desktop-control/dist/release-main.js"),
                 renderer_extension: root.join("packages/renderer-extension/dist/production.js"),
-                console_server: root.join("packages/console-server/dist/main.js"),
                 desktop_shell: None,
             }
         );
@@ -347,40 +330,6 @@ mod tests {
             fs::write(&sibling, "fixture").unwrap();
             assert_eq!(locate(), Some(sibling));
         }
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn source_checkout_prefers_packed_web_runtime_when_present() {
-        use std::fs;
-
-        let root = env::temp_dir().join(format!(
-            "codexhost-packed-web-layout-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&root);
-        let executable = root
-            .join("target/debug")
-            .join(format!("codexhost{}", env::consts::EXE_SUFFIX));
-        let fallback = root.join("packages/web-server/dist/main.js");
-        let packed = root.join("packages/web-server/dist/codexhost-web/app/server.mjs");
-
-        assert_eq!(
-            InstalledResources::from_source_checkout(&executable, None, None)
-                .unwrap()
-                .web_runtime,
-            fallback
-        );
-
-        fs::create_dir_all(packed.parent().unwrap()).unwrap();
-        fs::write(&packed, "fixture").unwrap();
-        assert_eq!(
-            InstalledResources::from_source_checkout(&executable, None, None)
-                .unwrap()
-                .web_runtime,
-            packed
-        );
-
         fs::remove_dir_all(root).unwrap();
     }
 

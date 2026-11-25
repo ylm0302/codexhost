@@ -1,19 +1,15 @@
-//! Launch and stop the independent native desktop shell.
+//! Stop the independent native desktop shell.
 use std::error::Error;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use codexhost_platform::{
-    ProcessIdentity, configure_detached_service_command, process_instance,
-    terminate_process_identity,
+    ProcessIdentity, process_instance, terminate_process_identity,
 };
 use serde::{Deserialize, Serialize};
-
-use crate::{DATA_DIRECTORY_ENV, LAUNCHER_EXECUTABLE_ENV};
 
 const READY: &str = "desktop-shell-ready.json";
 const STOP_GRACE: Duration = Duration::from_secs(3);
@@ -25,25 +21,6 @@ struct ReadyOwner {
     started_at_micros: u64,
     executable: PathBuf,
     version: String,
-}
-
-pub fn spawn(shell: &Path, data: &Path, onboarding: bool) -> Result<(), Box<dyn Error>> {
-    let mut command = Command::new(shell);
-    if onboarding {
-        command.arg("--onboarding");
-    }
-    command
-        .env(
-            LAUNCHER_EXECUTABLE_ENV,
-            std::env::current_exe()?.canonicalize()?,
-        )
-        .env(DATA_DIRECTORY_ENV, data)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    configure_detached_service_command(&mut command)?;
-    command.spawn()?;
-    Ok(())
 }
 
 fn wait_for_exit(owner: ProcessIdentity, timeout: Duration) -> bool {
@@ -106,6 +83,7 @@ pub fn stop(data: &Path) -> Result<bool, Box<dyn Error>> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::process::{Command, Stdio};
 
     #[test]
     fn stop_ignores_absent_record_and_removes_a_reused_pids_record() {

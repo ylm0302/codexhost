@@ -13,39 +13,30 @@
     "zh-CN": {
       pageTitle: {
         starting: "CodexHost — 正在启动",
-        reconnecting: "CodexHost — 正在重连",
-        error: "CodexHost — 连接失败",
+        error: "CodexHost — 启动失败",
       },
       badge: {
         starting: "正在启动",
-        reconnecting: "正在重新连接",
-        error: "启动或连接异常",
+        error: "启动异常",
       },
       title: {
-        starting: "正在启动 CodexHost",
-        reconnecting: "正在重新连接本地服务",
-        error: "无法连接到本地服务",
+        starting: "正在启动 Codex Desktop",
+        error: "无法启动 Codex Desktop",
       },
       description: {
-        starting: "正在启动本地服务并准备窗口，请稍候…",
-        reconnecting: "本地服务正在重启（例如刚刚修改了访问设置），正在等待恢复，请稍候…",
-        error: "启动或连接过程中遇到问题。你可以尝试重试，或打开诊断控制台查看详情与修复。",
+        starting: "正在通过 codexhost 启动 Codex Desktop，请稍候…",
+        error: "启动 Codex Desktop 时遇到问题。你可以尝试重试。",
       },
       errorLabel: "错误摘要",
-      errorFallback: "本地服务未能在预期时间内就绪，请检查日志或重试。",
+      errorFallback: "Codex Desktop 未能在预期时间内就绪，请检查日志或重试。",
       retryBtn: "重试",
       retryingBtn: "正在重试…",
-      consoleBtn: "打开诊断控制台",
-      consoleOpeningBtn: "正在打开…",
       reportIssueBtn: "提交 Issue",
       retryErrorPrefix: "重试失败：",
-      consoleErrorPrefix: "无法打开诊断控制台：",
       actionErrorFallback: "桌面壳未能响应请求。",
-      previewConsoleNotice: "离线预览模式：已模拟触发打开诊断控制台（未连接桌面壳）。",
-      previewErrorSample: "本地服务在 15 秒内未就绪：端口 4400 已被其他进程占用 (EADDRINUSE)。",
+      previewErrorSample: "Codex Desktop 未能在预期时间内就绪。",
       previewLabel: "预览",
       previewStarting: "启动中",
-      previewReconnecting: "重连中",
       previewError: "错误态",
       previewThemeAuto: "跟随系统",
       previewThemeLight: "浅色",
@@ -54,43 +45,30 @@
     en: {
       pageTitle: {
         starting: "CodexHost — Starting",
-        reconnecting: "CodexHost — Reconnecting",
-        error: "CodexHost — Connection Error",
+        error: "CodexHost — Startup Error",
       },
       badge: {
         starting: "Starting",
-        reconnecting: "Reconnecting",
-        error: "Connection error",
+        error: "Startup error",
       },
       title: {
-        starting: "Starting CodexHost",
-        reconnecting: "Reconnecting to local service",
-        error: "Unable to connect to local service",
+        starting: "Starting Codex Desktop",
+        error: "Could not start Codex Desktop",
       },
       description: {
-        starting: "Starting local services and preparing your window…",
-        reconnecting:
-          "The local service is restarting (for example, after an access settings change). Waiting for recovery…",
-        error:
-          "Something went wrong while starting or reconnecting. You can retry, or open the diagnostic console for details and recovery.",
+        starting: "Launching Codex Desktop through codexhost…",
+        error: "Something went wrong while starting Codex Desktop. You can retry.",
       },
       errorLabel: "Error summary",
-      errorFallback: "The local service did not become ready in time. Check logs or try again.",
+      errorFallback: "Codex Desktop did not become ready in time. Check the logs or retry.",
       retryBtn: "Retry",
       retryingBtn: "Retrying…",
-      consoleBtn: "Open Diagnostic Console",
-      consoleOpeningBtn: "Opening…",
       reportIssueBtn: "Report Issue",
       retryErrorPrefix: "Retry failed: ",
-      consoleErrorPrefix: "Could not open diagnostic console: ",
       actionErrorFallback: "The desktop shell did not respond.",
-      previewConsoleNotice:
-        "Offline preview: simulated opening the diagnostic console (desktop shell bridge not connected).",
-      previewErrorSample:
-        "Local service failed to become ready within 15s: port 4400 is already in use (EADDRINUSE).",
+      previewErrorSample: "Codex Desktop did not become ready in time.",
       previewLabel: "Preview",
       previewStarting: "Starting",
-      previewReconnecting: "Reconnecting",
       previewError: "Error",
       previewThemeAuto: "System",
       previewThemeLight: "Light",
@@ -100,10 +78,7 @@
 
   var params = ui.getSearchParams();
   var queryState = params.get("state") || params.get("status");
-  var initialStatus =
-    queryState === "starting" || queryState === "reconnecting" || queryState === "error"
-      ? queryState
-      : "starting";
+  var initialStatus = queryState === "error" ? queryState : "starting";
   var queryMessage = params.get("message") || "";
 
   var state = {
@@ -114,7 +89,6 @@
     status: initialStatus,
     message: queryMessage,
     retrying: false,
-    openingConsole: false,
     actionFeedbackKind: null,
     actionFeedbackMessage: "",
     previewTheme: ui.applyThemeFromQuery(),
@@ -141,10 +115,6 @@
     retrySpinner: document.getElementById("btn-retry-spinner"),
     retryIcon: document.getElementById("btn-retry-icon"),
     retryText: document.getElementById("btn-retry-text"),
-    consoleBtn: document.getElementById("btn-console"),
-    consoleSpinner: document.getElementById("btn-console-spinner"),
-    consoleIcon: document.getElementById("btn-console-icon"),
-    consoleText: document.getElementById("btn-console-text"),
     reportIssueBtn: document.getElementById("btn-report-issue"),
     reportIssueText: document.getElementById("btn-report-issue-text"),
     actionFeedback: document.getElementById("action-feedback"),
@@ -162,18 +132,15 @@
     var t = getCopy();
     var currentStatus = state.status;
     var isError = currentStatus === "error";
-    var isReconnecting = currentStatus === "reconnecting";
 
     document.title = t.pageTitle[currentStatus] || "CodexHost";
     ui.updateLocaleToggle(els.langToggle, state.locale);
 
     els.container.setAttribute("data-status", currentStatus);
-    els.statusBadge.className =
-      "badge status-pill " +
-      (isError ? "badge--error" : isReconnecting ? "badge--warn" : "badge--brand");
+    els.statusBadge.className = "badge status-pill " + (isError ? "badge--error" : "badge--brand");
 
-    ui.setHidden(els.statusDot, isReconnecting || isError);
-    ui.setHidden(els.statusSyncIcon, !isReconnecting);
+    ui.setHidden(els.statusDot, isError);
+    ui.setHidden(els.statusSyncIcon, true);
     ui.setHidden(els.statusErrorIcon, !isError);
     els.statusBadgeText.textContent = t.badge[currentStatus];
 
@@ -209,17 +176,11 @@
       }
     }
 
-    els.retryBtn.disabled = state.retrying || state.openingConsole;
+    els.retryBtn.disabled = state.retrying;
     els.retryBtn.setAttribute("aria-busy", state.retrying ? "true" : "false");
     ui.setHidden(els.retrySpinner, !state.retrying);
     ui.setHidden(els.retryIcon, state.retrying);
     els.retryText.textContent = state.retrying ? t.retryingBtn : t.retryBtn;
-
-    els.consoleBtn.disabled = state.openingConsole || state.retrying;
-    els.consoleBtn.setAttribute("aria-busy", state.openingConsole ? "true" : "false");
-    ui.setHidden(els.consoleSpinner, !state.openingConsole);
-    ui.setHidden(els.consoleIcon, state.openingConsole);
-    els.consoleText.textContent = state.openingConsole ? t.consoleOpeningBtn : t.consoleBtn;
 
     if (isError && state.actionFeedbackMessage) {
       var isInfo = state.actionFeedbackKind === "info";
@@ -262,7 +223,6 @@
 
     return ui
       .readShellState({
-        codexDesktopInstalled: true,
         locale: state.locale,
         status: state.status,
         message: state.message,
@@ -292,7 +252,7 @@
   }
 
   function handleRetry() {
-    if (state.retrying || state.openingConsole) {
+    if (state.retrying) {
       return;
     }
     state.retrying = true;
@@ -335,48 +295,6 @@
     }, 520);
   }
 
-  function handleOpenConsole() {
-    if (state.openingConsole || state.retrying) {
-      return;
-    }
-    state.openingConsole = true;
-    state.actionFeedbackKind = null;
-    state.actionFeedbackMessage = "";
-    render();
-
-    var bridge = ui.getNativeBridge();
-    if (bridge && typeof bridge.openConsole === "function") {
-      Promise.resolve()
-        .then(function () {
-          return bridge.openConsole();
-        })
-        .then(
-          function () {
-            state.openingConsole = false;
-            render();
-          },
-          function (err) {
-            var t = getCopy();
-            state.openingConsole = false;
-            state.actionFeedbackKind = "error";
-            state.actionFeedbackMessage =
-              t.consoleErrorPrefix + ui.formatError(err, t.actionErrorFallback);
-            render();
-          },
-        );
-      return;
-    }
-
-    // Offline preview simulation
-    window.setTimeout(function () {
-      var t = getCopy();
-      state.openingConsole = false;
-      state.actionFeedbackKind = "info";
-      state.actionFeedbackMessage = t.previewConsoleNotice;
-      render();
-    }, 360);
-  }
-
   function createPreviewChip(text, active, onClick) {
     var btn = document.createElement("button");
     btn.type = "button";
@@ -407,7 +325,6 @@
 
     var statuses = [
       { id: "starting", label: t.previewStarting },
-      { id: "reconnecting", label: t.previewReconnecting },
       { id: "error", label: t.previewError },
     ];
     for (var i = 0; i < statuses.length; i += 1) {
@@ -461,7 +378,6 @@
   );
 
   els.retryBtn.addEventListener("click", handleRetry);
-  els.consoleBtn.addEventListener("click", handleOpenConsole);
 
   document.addEventListener("visibilitychange", function () {
     if (document.visibilityState === "visible" && ui.hasNativeBridge()) {

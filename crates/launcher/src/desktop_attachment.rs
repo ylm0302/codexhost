@@ -615,18 +615,7 @@ pub(super) fn recorded_controller(data: &Path) -> Result<Option<ProcessSnapshot>
 }
 
 #[cfg(unix)]
-pub(super) use crate::desktop_lifecycle::{running_for_update, stop_managed};
-
-#[cfg(not(unix))]
-pub(super) fn running_for_update(data: &Path) -> Result<bool, Box<dyn Error>> {
-    let desktop = managed_processes(data)?;
-    if let Some((launcher, _)) = &desktop
-        && launcher.executable.canonicalize()? != env::current_exe()?.canonicalize()?
-    {
-        return Err("The running Desktop belongs to a different installation".into());
-    }
-    Ok(desktop.is_some())
-}
+pub(super) use crate::desktop_lifecycle::stop_managed;
 
 #[cfg(not(unix))]
 pub(super) fn stop_managed(data: &Path) -> Result<bool, Box<dyn Error>> {

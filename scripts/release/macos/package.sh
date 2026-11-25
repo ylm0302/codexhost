@@ -23,21 +23,10 @@ esac
 for relative in \
   bin/codexhost \
   libexec/codexhost-shim \
-  libexec/codexhost-updater \
   runtime/node \
   app/codexhost-distribution.json \
-  app/console-server.mjs \
-  app/console-web.js \
   app/desktop-controller.mjs \
   app/host-runtime.mjs \
-  app/web-server.mjs \
-  app/web/index.html \
-  app/web/plugins.json \
-  app/web-modules/server.mjs \
-  app/web-modules/subprocess-runner.mjs \
-  app/web-modules/office-engines.json \
-  app/web-modules/node_modules/node-pty/package.json \
-  app/web-modules/node_modules/koffi/package.json \
   app/renderer-extension.js \
   licenses/Node.js-LICENSE.txt \
   licenses/Anthropic-SDK-LICENSE.txt \
@@ -75,7 +64,6 @@ cp "$PAYLOAD_ROOT/THIRD_PARTY_NOTICES.txt" "$RESOURCES/THIRD_PARTY_NOTICES.txt"
 chmod 755 \
   "$CONTENTS/MacOS/codexhost" \
   "$RESOURCES/libexec/codexhost-shim" \
-  "$RESOURCES/libexec/codexhost-updater" \
   "$RESOURCES/runtime/node"
 
 # Move the embedded desktop shell bundle into Contents/Helpers so strict
@@ -139,7 +127,6 @@ PLIST
 /usr/bin/plutil -lint "$CONTENTS/Info.plist" >/dev/null
 /usr/bin/codesign --force --sign - "$RESOURCES/runtime/node"
 /usr/bin/codesign --force --sign - "$RESOURCES/libexec/codexhost-shim"
-/usr/bin/codesign --force --sign - "$RESOURCES/libexec/codexhost-updater"
 if [[ -d "$CONTENTS/Helpers/CodexHost.app" ]]; then
   /usr/bin/codesign --force --sign - "$CONTENTS/Helpers/CodexHost.app/Contents/MacOS/CodexHost"
   /usr/bin/codesign --force --sign - "$CONTENTS/Helpers/CodexHost.app"

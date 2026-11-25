@@ -39,6 +39,16 @@ git fetch upstream && git merge upstream/main
 - Web / console / 更新 / 远程访问相关文件（上游修改、本地已删）→ 一律 `git rm` 保留删除
 - 保留模块（launcher、host-runtime、adapters、renderer-extension、desktop-shell）→ 正常融合上游变更，注意本地的直启改造：`launch_default` 直接走 `launch_official_desktop`，无 `desktop_route`/surface 选择
 
+## 打包与安装
+
+```bash
+HTTPS_PROXY=http://127.0.0.1:7890 npm run release:package -- --target macos-arm64
+# 产物：build/release/<version>/macos-arm64/codexhost-<version>-macos-arm64.dmg 与 codexhost.app
+cp -R build/release/<version>/macos-arm64/codexhost.app /Applications/codexhost.app   # 安装
+```
+
+日常使用：双击 `/Applications/codexhost.app`（或其 `Contents/Helpers/CodexHost.app` 带托盘的桌面壳）直接启动 Codex Desktop。
+
 ## 常用命令
 
 ```bash

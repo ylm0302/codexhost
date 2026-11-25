@@ -1,4 +1,3 @@
-import type { RuntimeMaintenance } from "../src/runtime-maintenance.js";
 import type { ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -21,8 +20,6 @@ import type { SharedThreadBridge } from "../src/shared-thread-bridge.js";
 import type { CodexAccountControl } from "../src/account/codex-account-control.js";
 import type { OfficialRuntimeScope } from "../src/codex-runtime/official-runtime-scope.js";
 import type { OfficialAppServerConnection } from "../src/official-app-server-connection.js";
-import type { HostUpdateCoordinator } from "../src/update-coordinator.js";
-import type { HostConsoleOpener } from "../src/console-opener.js";
 
 export class FakeOfficialProcess extends EventEmitter {
   readonly stdin = new PassThrough();
@@ -290,11 +287,6 @@ export function createFixture(
     officialExitsOnInputEnd?: boolean;
     createOfficialConnection?: () =>
       OfficialAppServerConnection | Promise<OfficialAppServerConnection>;
-    updateCoordinator?: HostUpdateCoordinator;
-    releaseAnnouncement?: AppServerHostOptions["releaseAnnouncement"];
-    runtimeMaintenance?: RuntimeMaintenance;
-    consoleOpener?: HostConsoleOpener;
-    webOpener?: AppServerHostOptions["webOpener"];
     accountControl?: CodexAccountControl;
     officialRuntimeScope?: OfficialRuntimeScope;
     onDelegationApi?: (api: DelegationControlRegistration) => (() => void) | undefined;
@@ -376,11 +368,6 @@ export function createFixture(
           },
         }
       : {}),
-    ...(options.updateCoordinator ? { updateCoordinator: options.updateCoordinator } : {}),
-    ...(options.releaseAnnouncement ? { releaseAnnouncement: options.releaseAnnouncement } : {}),
-    ...(options.runtimeMaintenance ? { runtimeMaintenance: options.runtimeMaintenance } : {}),
-    ...(options.consoleOpener ? { consoleOpener: options.consoleOpener } : {}),
-    ...(options.webOpener ? { webOpener: options.webOpener } : {}),
     ...(options.modelPrices ? { modelPrices: options.modelPrices } : {}),
     ...(options.usageStatistics ? { usageStatistics: options.usageStatistics } : {}),
     ...(options.accountControl ? { accountControl: options.accountControl } : {}),

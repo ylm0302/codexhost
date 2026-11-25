@@ -6,8 +6,6 @@
 
 They get the same Diff review, Fork and approvals as Codex, and can hand work to each other.
 
-There is also a **Web app**: the same Codex interface with lower memory use, so you can use every Agent on this computer remotely from your phone or any other computer.
-
 ⭐ If CodexHost is useful to you, please give it a star! ⭐
 
 <p align="center">
@@ -60,13 +58,12 @@ There is also a **Web app**: the same Codex interface with lower memory use, so 
 ```bash
 npm install -g @codexhost/cli
 codexhost          # start Codex Desktop
-codexhost web      # start Web and open it in your browser
 codexhost stop     # stop all CodexHost background services
 ```
 
 **Option 2: Installer** (macOS / Windows / Linux)
 
-Grab the installer for your platform from [Releases](https://github.com/BytePioneer-AI/codex-host/releases); Linux uses a `.tar.gz` archive, see the [Linux guide](docs/platforms/linux/linux.md#archive). For Web: open codexhost after installing, then visit http://127.0.0.1:4400 locally.
+Grab the installer for your platform from [Releases](https://github.com/BytePioneer-AI/codex-host/releases); Linux uses a `.tar.gz` archive, see the [Linux guide](docs/platforms/linux/linux.md#archive).
 
 **Option 3: WinGet** (Windows x64 / ARM64)
 
@@ -80,7 +77,6 @@ winget install --id BytePioneer-AI.CodexHost --exact
 
 **Upgrade and stop:** run `codexhost update` to upgrade, and `codexhost stop` to stop all background services. Before installing over an existing npm installation, run `codexhost stop` first.
 
-**Keep Web access private:** access tokens, login links and QR codes let anyone who has them operate your computer. Do not share them.
 
 <details>
 <summary>Installation troubleshooting</summary>
@@ -288,7 +284,6 @@ Most multi-agent clients build their own chat UI and plug Agents in through a co
 - **Protocol:** a CLI Shim sits in front of the official app-server and passes native Codex requests through untouched
 - **Agents:** each Agent is integrated through its own native interface where one exists (Pi over RPC, Claude Code via the Agent SDK), falling back to [ACP](https://agentclientprotocol.com/) otherwise. Streaming, tool status, diffs, approvals and questions all render in Codex Desktop's native UI
 - **Orchestration:** delegated tasks run as independent native sessions in the target Agent; the caller can wait for the result or let it run in the background
-- **Web:** Desktop and Web connect to the same background Host, so there is one copy of each session, approval and question, and both sides see the same state
 
 #### Development
 
@@ -306,8 +301,6 @@ npm start
 | Command | Purpose |
 | --- | --- |
 | `npm start` | Build and start Desktop. |
-| `npm start web` | Build and start Web with Web UI hot reload (default). |
-| `npm start web -- --no-watch` | Build and start Web without hot reload. |
 | `npm stop` | Stop the current user's local codexhost services across worktrees. |
 
 #### Runtime architecture
@@ -329,7 +322,6 @@ Tip: point your coding Agent at the in-repo [codexhost-add-harness Skill](.agent
 
 - Thanks to the [LINUX DO](https://linux.do/) community for their ongoing support.
 - Thanks to [Paseo](https://github.com/getpaseo/paseo), whose approach to multi-Harness integration and architecture inspired ours.
-- Thanks to [DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness); CodexHost's Web client is built on DSH Web.
 
 ## Contributors
 

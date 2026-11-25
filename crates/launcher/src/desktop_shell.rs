@@ -6,9 +6,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use codexhost_platform::{
-    ProcessIdentity, process_instance, terminate_process_identity,
-};
+use codexhost_platform::{ProcessIdentity, process_instance, terminate_process_identity};
 use serde::{Deserialize, Serialize};
 
 const READY: &str = "desktop-shell-ready.json";

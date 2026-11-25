@@ -1,7 +1,7 @@
 //! User-facing shutdown and status of the local codexhost services.
 use std::env;
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::installation_layout::InstalledResources;
 use crate::startup_record::data_directory;
@@ -15,12 +15,43 @@ pub fn graphical_session() -> bool {
             || env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty()))
 }
 
+/// The Host shutdown helper must launch the packaged runtime with an absolute
+/// Node executable. Bundled installs have one; source checkouts and npm
+/// installations fall back to the environment or the caller's PATH.
+fn resolve_host_node(bundled: &Path) -> PathBuf {
+    for name in ["CODEXHOST_HOST_NODE_PATH", "CODEXHOST_NPM_NODE_PATH"] {
+        if let Some(node) = env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+        {
+            return node;
+        }
+    }
+    if bundled.is_absolute() {
+        return bundled.to_path_buf();
+    }
+    if let Some(paths) = env::var_os("PATH") {
+        for directory in env::split_paths(&paths) {
+            let candidate = directory.join(bundled);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    bundled.to_path_buf()
+}
+
 fn stop_all() -> Result<(), Box<dyn Error>> {
     #[cfg(not(target_os = "windows"))]
     let home = PathBuf::from(env::var_os("HOME").ok_or("HOME is unavailable")?);
     let installed = InstalledResources::from_current_executable()?;
-    let node = installed.node;
-    let host_runtime = installed.host_runtime;
+    // Source-checkout layouts may only have a relative bundled Node path, so
+    // resolve the absolute Node that can stop the running Host.
+    let host_runtime = env::var_os("CODEXHOST_HOST_RUNTIME_PATH")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or(installed.host_runtime);
+    let node = resolve_host_node(&installed.node);
     let data = data_directory().ok_or("User data directory is unavailable")?;
     let host_arguments = |action: &str| {
         vec![

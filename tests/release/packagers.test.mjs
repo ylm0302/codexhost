@@ -38,7 +38,7 @@ describe("platform packagers", () => {
     const [workflow, releaseBuilder, releaseClient, releaseValidation] = await Promise.all([
       readFile(path.join(root, ".github/workflows/release-packages.yml"), "utf8"),
       readFile(path.join(root, "scripts/release/prepare-payload.mjs"), "utf8"),
-      readFile(path.join(root, "packages/update-manager/src/github-release.ts"), "utf8"),
+      readFile(path.join(root, "scripts/release/prepare-npm.mjs"), "utf8"),
       readFile(path.join(root, "packages/repository-automation/src/release.mjs"), "utf8"),
     ]);
     expect(workflow).toContain('tags:\n      - "v*"');
@@ -111,31 +111,18 @@ describe("platform packagers", () => {
     expect(workflow).not.toContain("update.json");
     expect(releaseBuilder).not.toContain("checksumPath");
     expect(releaseBuilder).not.toContain("sha256=${result.checksum}");
-    expect(releaseClient).toContain("assets");
-    expect(releaseClient).toContain("size");
-    expect(releaseClient).toContain("digest");
-    expect(releaseClient).toContain("sha256:");
   });
 
-  it("prepares Windows process shutdown only after Install, using the bundled temporary helper", async () => {
+  it("prepares Windows process shutdown only after Install, via the installed launcher", async () => {
     const installer = await readFile(
       path.join(root, "scripts/release/windows/Installer.iss"),
       "utf8",
     );
-    const helper =
-      'Source: "{#PayloadRoot}\\libexec\\codexhost-updater.exe"; DestName: "codexhost-install-helper.exe"; Flags: dontcopy';
-    expect(installer).toContain(helper);
-    expect(installer.indexOf(helper)).toBeLessThan(
-      installer.indexOf('Source: "{#PayloadRoot}\\*"'),
-    );
+    expect(installer).not.toContain("codexhost-updater");
     const code = installer.split("[Code]")[1];
     expect(code).toContain("function PrepareToInstall(var NeedsRestart: Boolean): String;");
     expect(code).not.toMatch(/InitializeSetup|InitializeWizard|MsgBox|WizardForm/);
-    expect(code).toContain("ExtractTemporaryFile('codexhost-install-helper.exe')");
-    expect(code).toContain("ExpandConstant('{tmp}\\codexhost-install-helper.exe')");
-    expect(code).toContain(
-      "'prepare-install --install-root ' + AddQuotes(AddBackslash(ExpandConstant('{app}')) + '.')",
-    );
+    expect(code).toContain("FileExists(ExpandConstant('{app}\\bin\\codexhost.exe'))");
     expect(code).toContain("ExecAndLogOutput(");
     expect(code).toContain("ewWaitUntilTerminated, ResultCode, nil");
     expect(code).toContain("else if ResultCode <> 0 then begin");
@@ -157,8 +144,6 @@ describe("platform packagers", () => {
     expect(installer.split("[Code]")[1]).not.toMatch(/autostart|unins|Serve/u);
     expect(installer).not.toMatch(/\[Registry\]|RegDelete|taskkill|powershell/iu);
     expect(installer).toContain("UninstalledAll=%1 was successfully removed");
-    expect(installer).toContain("Tailscale Serve configuration is still retained");
-    expect(installer).toContain("tailscale serve --https=443 --set-path=/ off");
   });
 
   it("statically links the MSVC runtime so Windows executables need no VC++ Redistributable", async () => {

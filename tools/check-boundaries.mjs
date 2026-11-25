@@ -131,19 +131,6 @@ export function findSourceBoundaryViolations({
       violations.push(`${filePath}: Shared Contracts cannot import '${specifier}'`);
     }
 
-    if (
-      isInside(filePath, resolve(packagesDirectory, "remote-relay", "src")) &&
-      !specifier.startsWith(".") &&
-      !isAbsolute(specifier) &&
-      !builtins.has(specifier.replace(/^node:/u, "")) &&
-      specifier !== "ws" &&
-      specifier !== "acme-client"
-    ) {
-      violations.push(
-        `${filePath}: Remote Relay can only import Node built-ins, 'ws' and 'acme-client', not '${specifier}'`,
-      );
-    }
-
     if (specifier.startsWith(".") || isAbsolute(specifier)) {
       const importedPath = resolve(dirname(filePath), specifier);
       if (isInside(importedPath, packagesDirectory) && !isInside(importedPath, packageRoot)) {

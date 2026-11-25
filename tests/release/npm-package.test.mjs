@@ -587,8 +587,6 @@ describe("npm package release", () => {
     expect(source).toContain("require.resolve");
     expect(source).toContain("--omit=optional");
     expect(source).toContain("launchArguments = []");
-    expect(source).toContain('userArguments[0] === "app"');
-    expect(source).toContain('userArguments[0] === "launch-prefs"');
     expect(source).toContain('extras.push("--node", process.execPath)');
     expect(source).toContain('extras.push("--shim", shim)');
     expect(source).toContain('extras.push("--host-runtime", hostRuntime)');
@@ -596,23 +594,15 @@ describe("npm package release", () => {
     expect(source).toContain('extras.push("--renderer", rendererExtension)');
     expect(source).toContain('if (launchArguments?.[0] === "launch")');
     expect(source).toContain('launchArguments.length === 0 || launchArguments[0] === "launch"');
-    expect(source).toContain('userArguments[0] === "remote"');
     expect(source).toContain('userArguments[0] === "broker"');
     expect(source).toContain("brokerArguments = userArguments.slice(1)");
     expect(source).toContain('"--node", process.execPath, "--host-runtime", hostRuntime');
-    expect(source).toContain('remoteArguments[0] === "install"');
-    expect(source).toContain('remoteArguments[0] === "uninstall"');
-    expect(source).toContain('runNativeBroker("install"');
-    expect(source).toContain('runNativeBroker("uninstall"');
     expect(source).toContain('userArguments[0] === "delegate"');
     expect(source).toContain('userArguments[0] === "thread"');
     expect(source).toContain('userArguments[0] === "client"');
     expect(source).toContain('userArguments[0] === "events"');
-    expect(source).toContain('userArguments[0] === "console"');
-    expect(source).toContain('[consoleServer, userArguments[0] === "update" ? "update" : "open"]');
     expect(source).toContain('"--codexhost-delegation-cli"');
     expect(source).toContain("CODEXHOST_CLI_PATH");
-    expect(source).toContain('"--codexhost-remote"');
     expect(source).toContain('"--host-runtime", hostRuntime');
     expect(source).toContain('stdio: ["ignore", "pipe", "inherit"]');
     expect(source).toContain('const readyMarker = "ready\\n"');
@@ -620,29 +610,11 @@ describe("npm package release", () => {
     expect(source).not.toContain("runtime/node");
   });
 
-  it.each(["web", "stop", "status"])("routes %s to the native service command", async (command) => {
-    const options = command === "web" ? ["--port", "4501", "--public-url", ""] : [];
-    const { result, calls } = await runGeneratedWrapperLifecycle(
-      "darwin",
-      [command, ...options],
-      [0],
-    );
+  it.each(["stop", "status"])("routes %s to the native service command", async (command) => {
+    const { result, calls } = await runGeneratedWrapperLifecycle("darwin", [command], [0]);
     expect(result.status, result.stderr).toBe(0);
     expect(calls).toHaveLength(1);
-    expect(calls[0].args).toEqual(
-      command === "status"
-        ? ["status"]
-        : [
-            command,
-            "--node",
-            process.execPath,
-            "--host-runtime",
-            expect.stringMatching(/host-runtime\.mjs$/u),
-            "--web-runtime",
-            expect.stringMatching(/web-server\.mjs$/u),
-            ...options,
-          ],
-    );
+    expect(calls[0].args).toEqual([command]);
   });
 
   it.each(["on", "off", "status"])(
@@ -677,18 +649,6 @@ describe("npm package release", () => {
       "--codexhost-delegation-cli",
       ...args,
     ]);
-  });
-
-  it("passes background Web through without launching Desktop", async () => {
-    const { result, calls } = await runGeneratedWrapperLifecycle(
-      "darwin",
-      ["web", "--background"],
-      [0],
-    );
-    expect(result.status, result.stderr).toBe(0);
-    expect(calls).toHaveLength(1);
-    expect(calls[0].args[0]).toBe("web");
-    expect(calls[0].args.at(-1)).toBe("--background");
   });
 
   it.each(["ensure", "stop"])(
@@ -731,116 +691,6 @@ describe("npm package release", () => {
     },
   );
 
-  it("preserves an explicit macOS Node override", async () => {
-    const customNode = "/custom/node";
-    const { result, calls } = await runGeneratedWrapperLifecycle(
-      "darwin",
-      ["launch", "--node", customNode],
-      [0],
-    );
-    expect(result.status, result.stderr).toBe(0);
-    expect(calls[0].args.filter((argument) => argument === "--node")).toHaveLength(1);
-    expect(calls[0].args[calls[0].args.indexOf("--node") + 1]).toBe(customNode);
-  });
-
-  const brokerTail = [
-    "--node",
-    process.execPath,
-    "--host-runtime",
-    expect.stringMatching(/host-runtime\.mjs$/u),
-  ];
-  const brokerHarnessArguments = [
-    [],
-    ["--harness", "codebuddy"],
-    ["--harness", "workbuddy"],
-    ["--harness", "cursor-cli"],
-  ];
-
-  it.each(["install", "stop", "uninstall"])(
-    "manages every Aqua broker after a successful macOS remote %s",
-    async (command) => {
-      const { result, calls } = await runGeneratedWrapperLifecycle(
-        "darwin",
-        ["remote", command],
-        [0, 0, 0, 0, 0],
-      );
-
-      expect(result.status, result.stderr).toBe(0);
-      expect(calls.slice(1).map((call) => call.args)).toEqual(
-        brokerHarnessArguments.map((harness) => ["broker", command, ...harness, ...brokerTail]),
-      );
-    },
-  );
-
-  it("keeps managing later brokers and reports the first broker failure", async () => {
-    const { result, calls } = await runGeneratedWrapperLifecycle(
-      "darwin",
-      ["remote", "install"],
-      [0, 0, 5, 6, 0],
-    );
-
-    expect(result.status).toBe(5);
-    expect(calls).toHaveLength(5);
-  });
-
-  it("reports a macOS broker status failure after remote status succeeds", async () => {
-    const { result, calls } = await runGeneratedWrapperLifecycle(
-      "darwin",
-      ["remote", "status"],
-      [0, 0, 9, 0, 0],
-    );
-
-    expect(result.status).toBe(9);
-    expect(calls).toHaveLength(5);
-    for (const call of calls.slice(1)) {
-      expect(call.args.slice(0, 2)).toEqual(["broker", "status"]);
-      expect(call.stdoutFd).toBe(2);
-    }
-  });
-
-  it("does not manage an Aqua broker for Linux remote installs", async () => {
-    const { result, calls } = await runGeneratedWrapperLifecycle(
-      "linux",
-      ["remote", "install"],
-      [0],
-    );
-
-    expect(result.status, result.stderr).toBe(0);
-    expect(calls).toHaveLength(1);
-  });
-
-  it.each(["darwin", "linux"])(
-    "forwards a bare remote command on %s as usage, not as an injected option",
-    async (platform) => {
-      const { result, calls } = await runGeneratedWrapperLifecycle(platform, ["remote"], [0]);
-
-      expect(result.status, result.stderr).toBe(0);
-      expect(calls).toHaveLength(1);
-      expect(calls[0].args).toEqual([
-        expect.stringMatching(/host-runtime\.mjs$/u),
-        "--codexhost-remote",
-        "help",
-        "--node",
-        process.execPath,
-        "--shim",
-        expect.stringMatching(/codexhost-shim$/u),
-        "--host-runtime",
-        expect.stringMatching(/host-runtime\.mjs$/u),
-      ]);
-    },
-  );
-
-  it("does not install the Aqua broker when remote installation fails", async () => {
-    const { result, calls } = await runGeneratedWrapperLifecycle(
-      "darwin",
-      ["remote", "install"],
-      [7],
-    );
-
-    expect(result.status).toBe(7);
-    expect(calls).toHaveLength(1);
-  });
-
   it("injects the npm Node and Host Runtime into direct broker status", async () => {
     const { result, calls } = await runGeneratedWrapperLifecycle(
       "darwin",
@@ -860,25 +710,19 @@ describe("npm package release", () => {
     ]);
   });
 
-  it("documents background Web and uninstall commands in both npm READMEs", () => {
+  it("documents service and uninstall commands in both npm READMEs", () => {
     for (const readme of [
       createNpmMetaReadme({ version: "0.1.0" }),
       createNpmReadme({ version: "0.1.0", target: releaseTarget("windows-x64") }),
     ]) {
       for (const command of [
-        "codexhost web",
         "codexhost status",
         "codexhost autostart on",
         "codexhost autostart off",
         "codexhost stop",
         `npm uninstall -g ${NPM_PACKAGE_NAME}`,
-        "tailscale serve status",
-        "tailscale serve --https=443 --set-path=/ off",
       ])
         expect(readme).toContain(command);
-      expect(readme).toContain("127.0.0.1:4400");
-      expect(readme).toContain("--trusted-proxy");
-      expect(readme).toContain("--public-url");
     }
   });
 
@@ -962,33 +806,6 @@ describe("npm package release", () => {
     );
   });
 
-  it("does not forward remote SSH bootstrap variables into a local Desktop launch", () => {
-    const source = createNpmBinLauncherSource({ version: "0.1.0" });
-    expect(source).toContain('import { homedir } from "node:os"');
-    expect(source).toContain('if (updateEnvironment.CODEXHOST_REMOTE_SSH_MANAGED === "1")');
-    expect(source).toContain("delete updateEnvironment[name]");
-    expect(source).toContain(
-      'updateEnvironment.CODEXHOST_DATA_DIR = path.join(homedir(), ".codexhost")',
-    );
-    const listStart = source.indexOf("const remoteSshBootstrapEnvironment = [");
-    const listEnd = source.indexOf("];", listStart);
-    expect(listStart).toBeGreaterThanOrEqual(0);
-    expect(listEnd).toBeGreaterThan(listStart);
-    const sanitizationSource = source.slice(listStart, listEnd);
-    for (const name of [
-      "CODEX_INSTALL_DIR",
-      "CODEXHOST_DATA_DIR",
-      "CODEXHOST_DEFAULT_AGENT",
-      "CODEXHOST_HOST_NODE_PATH",
-      "CODEXHOST_HOST_RUNTIME_PATH",
-      "CODEXHOST_REMOTE_SSH_MANAGED",
-      "CODEXHOST_STOCK_CODEX_PATH",
-    ]) {
-      expect(sanitizationSource).toContain(JSON.stringify(name));
-    }
-    expect(sanitizationSource).not.toContain("CODEXHOST_CLAUDE_COMMAND");
-  });
-
   it.runIf(process.platform === "darwin")(
     "locates Homebrew npm when Node and npm do not share an official prefix",
     async () => {
@@ -1000,57 +817,6 @@ describe("npm package release", () => {
         expect(result.status).toBe(0);
         expect(result.stderr).toBe("");
         expect(result.stdout).toContain("usage:");
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
-    },
-  );
-
-  it.runIf(process.platform === "darwin")(
-    "opens the packaged console with the npm update environment and the Launcher",
-    async () => {
-      const root = await temporaryDirectory();
-      try {
-        const { brewPrefix, cellarNode } = await createHomebrewNodeLayout(root);
-        const { userBin, packageRoot } = await createGlobalCodexhostInstall(brewPrefix);
-        const missing = spawnCodexhost(cellarNode, userBin, ["console"]);
-        expect(missing.status).toBe(1);
-        expect(missing.stderr).toContain("missing console");
-
-        await writeFile(
-          path.join(packageRoot, "app", "console-server.mjs"),
-          "console.log(JSON.stringify({ args: process.argv.slice(2), launcher: process.env.CODEXHOST_LAUNCHER_EXECUTABLE, packageRoot: process.env.CODEXHOST_NPM_PACKAGE_ROOT }));\n",
-        );
-        // Recovery must not depend on the resources used to launch Desktop.
-        for (const relative of [
-          "libexec/codexhost-shim",
-          "app/host-runtime.mjs",
-          "app/desktop-controller.mjs",
-          "app/renderer-extension.js",
-        ]) {
-          await rm(path.join(packageRoot, relative));
-        }
-        await writeExecutable(
-          path.join(packageRoot, "bin", "codexhost"),
-          '#!/bin/sh\necho "early-launcher-reached" >&2\nexit 23\n',
-        );
-        const launch = spawnCodexhost(cellarNode, userBin, []);
-        expect(launch.status).toBe(23);
-        expect(launch.stderr).toContain("early-launcher-reached");
-        const result = spawnCodexhost(cellarNode, userBin, ["console"]);
-        expect(result.status).toBe(0);
-        const reported = JSON.parse(result.stdout);
-        expect(reported.args).toEqual(["open"]);
-        const realPackageRoot = await realpath(packageRoot);
-        expect(reported.launcher).toBe(path.join(realPackageRoot, "bin", "codexhost"));
-        expect(reported.packageRoot).toBe(realPackageRoot);
-        expect(spawnCodexhost(cellarNode, userBin, ["console", "extra"]).status).toBe(1);
-        const update = spawnCodexhost(cellarNode, userBin, ["update"]);
-        expect(update.status).toBe(0);
-        expect(JSON.parse(update.stdout)).toEqual({ ...reported, args: ["update"] });
-        expect(spawnCodexhost(cellarNode, userBin, ["update", "extra"]).status).toBe(1);
-        await writeFile(path.join(packageRoot, "app", "console-server.mjs"), "process.exit(7);\n");
-        expect(spawnCodexhost(cellarNode, userBin, ["update"]).status).toBe(7);
       } finally {
         await rm(root, { recursive: true, force: true });
       }

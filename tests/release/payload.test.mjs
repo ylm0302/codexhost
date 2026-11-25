@@ -16,7 +16,6 @@ import {
   validatePayload,
 } from "../../scripts/release/prepare-payload.mjs";
 import { linuxGlibcCargoArguments } from "../../scripts/release/linux-glibc.mjs";
-import { expectedWebPaths } from "../../scripts/release/web-resources.mjs";
 import { releaseTarget } from "../../scripts/release/targets.mjs";
 import { preinstalledHarnessPluginPaths } from "../../scripts/release/harness-plugins.mjs";
 
@@ -67,7 +66,7 @@ describe("release Payload", () => {
     expect(commands[2].args).toContain("aarch64-pc-windows-msvc");
     expect(commands[2].args).toContain("codexhost-launcher");
     expect(commands[2].args).toContain("codexhost-shim");
-    expect(commands[2].args).toContain("codexhost-updater");
+
     expect(commands[3].args).toContain("apps/desktop-shell/src-tauri/Cargo.toml");
     expect(commands[3].args).toContain("--release");
     expect(commands[3].args).toContain("--locked");
@@ -96,22 +95,6 @@ describe("release Payload", () => {
     await expect(prepareReleasePayload({ target })).rejects.toThrow("requires host platform");
   });
 
-  it("rejects a Windows ARM64 payload missing its target Koffi binding", async () => {
-    const root = await temporaryDirectory();
-    const target = releaseTarget("windows-arm64");
-    const binding = "app/web-modules/node_modules/@koromix/koffi-win32-arm64/package.json";
-    try {
-      expect(expectedPayloadPaths(target)).toContain(binding);
-      await createPayload(root, target);
-      await rm(path.join(root, binding));
-      await expect(
-        validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
-      ).rejects.toThrow(binding);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
   it("validates the platform allowlists including preinstalled plugin resources", async () => {
     const root = await temporaryDirectory();
     const target = releaseTarget("macos-arm64");
@@ -119,18 +102,12 @@ describe("release Payload", () => {
       await createPayload(root, target);
       const paths = await validatePayload({ payloadRoot: root, target, root: "/repo/source" });
       expect(paths).toEqual(expectedPayloadPaths(target));
-      expect(paths).toHaveLength(
-        37 + preinstalledHarnessPluginPaths().length + expectedWebPaths(target).length,
-      );
+      expect(paths).toHaveLength(33 + preinstalledHarnessPluginPaths().length);
       expect(expectedPayloadPaths(releaseTarget("windows-x64"))).toHaveLength(
-        36 +
-          preinstalledHarnessPluginPaths().length +
-          expectedWebPaths(releaseTarget("windows-x64")).length,
+        32 + preinstalledHarnessPluginPaths().length,
       );
       expect(paths).toContain("licenses/tailwindcss-LICENSE.txt");
       expect(paths).toContain("app/plugins/enabled.json");
-      expect(paths).toContain("app/console-server.mjs");
-      expect(paths).toContain("app/console-web.js");
       expect(paths).toContain("app/plugins/claude-code/plugin.mjs");
       expect(paths).toContain("app/plugins/codex-usage/plugin.mjs");
       expect(paths).toContain("app/plugins/codex-usage/manifest.json");
@@ -149,32 +126,12 @@ describe("release Payload", () => {
         "libexec/codexhost-shell.exe",
       );
       const linuxPaths = expectedPayloadPaths(releaseTarget("linux-arm64"));
-      expect(linuxPaths).toHaveLength(
-        33 +
-          preinstalledHarnessPluginPaths().length +
-          expectedWebPaths(releaseTarget("linux-arm64")).length,
-      );
+      expect(linuxPaths).toHaveLength(29 + preinstalledHarnessPluginPaths().length);
       expect(linuxPaths).toContain("runtime/node");
-      expect(linuxPaths).toContain(
-        "app/web-modules/node_modules/node-pty/prebuilds/linux-arm64/pty.node",
-      );
       expect(linuxPaths.filter((relative) => relative.includes("codexhost-shell"))).toEqual([]);
-      expect(paths).toContain("libexec/codexhost-updater");
       expect(paths).toContain("app/codexhost-distribution.json");
       expect(paths).not.toContain("release-manifest.json");
       expect(paths).not.toContain("SHA256SUMS.txt");
-      expect(paths).toContain("app/web-server.mjs");
-      expect(paths).toContain("app/web-modules/office-engines.json");
-      const wrongPty = path.join(
-        root,
-        "app/web-modules/node_modules/node-pty/prebuilds/linux-x64/pty.node",
-      );
-      await mkdir(path.dirname(wrongPty), { recursive: true });
-      await writeFile(wrongPty, "wrong platform");
-      await expect(
-        validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
-      ).rejects.toThrow("non-allowlist");
-      await rm(wrongPty);
       await writeFile(path.join(root, "app/host-runtime.js.map"), "unexpected");
       await expect(
         validatePayload({ payloadRoot: root, target, root: "/repo/source" }),

@@ -1,6 +1,15 @@
-import { expectedWebPaths, isWebResource, webBuildCommand } from "./web-resources.mjs";
 import { spawn } from "node:child_process";
-import { chmod, copyFile, lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  copyFile,
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+  access,
+} from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -26,7 +35,6 @@ const runtimeLicenses = [
     source: "scripts/release/licenses/copilot-sdk-1.0.25-MIT.txt",
     output: "Copilot-SDK-LICENSE.txt",
   },
-  { packageName: "koffi", license: "MIT", source: "LICENSE.txt", output: "Koffi-LICENSE.txt" },
   {
     packageName: "vscode-jsonrpc",
     license: "MIT",
@@ -153,11 +161,9 @@ export function releaseBuildCommands(
         "codexhost-launcher",
         "--package",
         "codexhost-shim",
-        "--package",
-        "codexhost-updater",
       ],
     },
-    // Linux releases have no native Desktop shell; Web and Codex Desktop remain the interfaces.
+    // Linux releases have no native Desktop shell; Codex Desktop remains the interface.
     ...(target.hostPlatform === "linux"
       ? []
       : [
@@ -241,6 +247,34 @@ export function resolveRuntimeLicenseSource(root, dependency) {
   return path.resolve(root, dependency.source);
 }
 
+/** Workspace dependencies may hoist to the root or stay inside one package. */
+async function resolveRuntimePackageRoot(root, packageName) {
+  const rootCandidate = path.join(root, "node_modules", packageName, "package.json");
+  try {
+    await access(rootCandidate);
+    return path.dirname(rootCandidate);
+  } catch {
+    for (const directory of await readdir(path.join(root, "packages"), { withFileTypes: true })) {
+      if (!directory.isDirectory()) continue;
+      const nested = path.join(
+        root,
+        "packages",
+        directory.name,
+        "node_modules",
+        packageName,
+        "package.json",
+      );
+      try {
+        await access(nested);
+        return path.dirname(nested);
+      } catch {
+        // Try the next workspace package.
+      }
+    }
+  }
+  return path.join(root, "node_modules", packageName);
+}
+
 export async function writeThirdPartyNotices(root, payloadRoot) {
   const licensesDirectory = path.join(payloadRoot, "licenses");
   await mkdir(licensesDirectory, { recursive: true });
@@ -252,7 +286,7 @@ export async function writeThirdPartyNotices(root, payloadRoot) {
     "",
   ];
   for (const dependency of runtimeLicenses) {
-    const dependencyRoot = path.join(root, "node_modules", dependency.packageName);
+    const dependencyRoot = await resolveRuntimePackageRoot(root, dependency.packageName);
     const manifest = packageManifest(
       JSON.parse(await readFile(path.join(dependencyRoot, "package.json"), "utf8")),
       dependency.packageName,
@@ -306,7 +340,6 @@ export async function writeThirdPartyNotices(root, payloadRoot) {
 
 export function expectedPayloadPaths(target) {
   const paths = [
-    ...expectedWebPaths(target),
     `bin/codexhost${target.executableSuffix}`,
     `libexec/codexhost-shim${target.executableSuffix}`,
     ...(target.hostPlatform === "win32" ? ["libexec/codexhost-node-repl.exe"] : []),
@@ -315,18 +348,14 @@ export function expectedPayloadPaths(target) {
       : target.hostPlatform === "linux"
         ? []
         : [`libexec/codexhost-shell${target.executableSuffix}`]),
-    `libexec/codexhost-updater${target.executableSuffix}`,
     `runtime/node${target.executableSuffix}`,
     "app/codexhost-distribution.json",
-    "app/console-server.mjs",
-    "app/console-web.js",
     "app/desktop-controller.mjs",
     "app/host-runtime.mjs",
     "app/renderer-extension.js",
     ...preinstalledHarnessPluginPaths(),
     "licenses/Node.js-LICENSE.txt",
     "licenses/Copilot-SDK-LICENSE.txt",
-    "licenses/Koffi-LICENSE.txt",
     "licenses/VSCode-JSONRPC-LICENSE.txt",
     "licenses/Agent-Client-Protocol-SDK-LICENSE.txt",
     "licenses/Anthropic-SDK-LICENSE.txt",
@@ -376,9 +405,7 @@ export async function validatePayload({ payloadRoot, target, root }) {
   const files = await walkFiles(payloadRoot);
   const actual = files.map((file) => file.relative).sort();
   const missing = expected.filter((relative) => !actual.includes(relative));
-  const extra = actual.filter(
-    (relative) => !expected.includes(relative) && !isWebResource(relative, target),
-  );
+  const extra = actual.filter((relative) => !expected.includes(relative));
   if (missing.length > 0)
     throw new Error(`release Payload is missing files: ${missing.join(", ")}`);
   if (extra.length > 0) {
@@ -388,14 +415,7 @@ export async function validatePayload({ payloadRoot, target, root }) {
   for (const file of files.filter((entry) => /\.(?:js|md|mjs|txt)$/u.test(entry.relative))) {
     const text = await readFile(file.absolute, "utf8");
     const forbiddenReferences = [root];
-    if (
-      [
-        "app/console-server.mjs",
-        "app/console-web.js",
-        "app/desktop-controller.mjs",
-        "app/renderer-extension.js",
-      ].includes(file.relative)
-    ) {
+    if (["app/desktop-controller.mjs", "app/renderer-extension.js"].includes(file.relative)) {
       forbiddenReferences.push("@anthropic-ai/", "@codexhost/adapter-claude-code");
     }
     if (forbiddenReferences.some((reference) => text.includes(reference))) {
@@ -449,12 +469,6 @@ export async function prepareReleasePayload({ target, root = repositoryRoot }) {
       true,
     );
   }
-  await copyReleaseFile(
-    path.join(rustOutput, `codexhost-updater${target.executableSuffix}`),
-    path.join(payloadRoot, "libexec", `codexhost-updater${target.executableSuffix}`),
-    "release Updater",
-    true,
-  );
   const shellOutput = path.join(
     root,
     "apps",
@@ -511,27 +525,10 @@ export async function prepareReleasePayload({ target, root = repositoryRoot }) {
     },
     root,
   );
-  await runCommand(
-    {
-      label: "Console Server Bundle build",
-      command: process.execPath,
-      args: [
-        "packages/console-server/scripts/build-release.mjs",
-        "--output",
-        path.join(payloadRoot, "app", "console-server.mjs"),
-      ],
-    },
-    root,
-  );
   await copyReleaseFile(
     path.join(root, "packages", "renderer-extension", "dist", "production.js"),
     path.join(payloadRoot, "app", "renderer-extension.js"),
     "production Renderer Bundle",
-  );
-  await copyReleaseFile(
-    path.join(root, "packages", "renderer-extension", "dist", "console.js"),
-    path.join(payloadRoot, "app", "console-web.js"),
-    "console page Bundle",
   );
   await writeDistributionMetadata(path.join(payloadRoot, "app", "codexhost-distribution.json"), {
     version,
@@ -544,7 +541,6 @@ export async function prepareReleasePayload({ target, root = repositoryRoot }) {
     cacheDirectory: path.join(root, ".codexhost", "release-cache", "node"),
   });
   await extractNodeRuntime({ target, archivePath, payloadRoot });
-  await runCommand(webBuildCommand(path.join(payloadRoot, "app"), target), root);
   await writeThirdPartyNotices(root, payloadRoot);
   await validatePayload({ payloadRoot, target, root });
   return { version, installerVersion, outputRoot, payloadRoot };

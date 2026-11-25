@@ -213,10 +213,10 @@ describe("Renderer Settings lifecycle", () => {
       getDelegationClient: () => delegationClient,
     });
     const call = vi.mocked(createDefaultRendererSettingsPages).mock.calls.at(-1);
-    expect(call?.[8]).toBe(requestUsageStatistics);
-    expect(call?.[9]).toBe(usageStatisticsHosts);
-    expect(call?.[11]?.()).toBe(desktopExtensionsClient);
-    expect(call?.[13]?.()).toBe(delegationClient);
+    expect(call?.[7]).toBe(requestUsageStatistics);
+    expect(call?.[8]).toBe(usageStatisticsHosts);
+    expect(call?.[10]?.()).toBe(desktopExtensionsClient);
+    expect(call?.[12]?.()).toBe(delegationClient);
     lifecycle.dispose();
   });
 
@@ -287,7 +287,7 @@ describe("Renderer Settings lifecycle", () => {
     );
     const call = vi.mocked(createDefaultRendererSettingsPages).mock.calls.at(-1);
     const importOpen = call?.[5];
-    const scheduleOpen = call?.[10]?.openSchedules;
+    const scheduleOpen = call?.[9]?.openSchedules;
     if (!importOpen || !scheduleOpen) throw new Error("Settings navigation was not installed");
     const signal = new AbortController().signal;
     await expect(scheduleOpen(signal)).rejects.toThrow("Native schedule navigation is unavailable");

@@ -34,6 +34,8 @@ use std::sync::{OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use codexhost_platform::launch_desktop_session;
 #[cfg(target_os = "windows")]
 use codexhost_platform::{
     APPX_RESUME_ARGUMENT, DesktopProcess, launch_desktop, resume_packaged_application,
@@ -44,8 +46,6 @@ use codexhost_platform::{
     desktop_root_process_ids_for_installation, discover_codex_desktop, node_entrypoint_path,
     spawn_supervised,
 };
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-use codexhost_platform::launch_desktop_session;
 #[cfg(target_os = "windows")]
 use codexhost_platform::{
     RunningDesktopChoice, hide_console_window, process_executable_path, process_exists,
@@ -62,10 +62,10 @@ use desktop_attachment::{
 use desktop_attachment::{
     LauncherOwnership, RuntimeControl, acquire_launcher_ownership, allocate_runtime_control,
 };
-use installation_layout::InstalledResources;
-use native_harness_broker::run_native_harness_broker_cli;
 #[cfg(unix)]
 use desktop_lifecycle::Lifecycle;
+use installation_layout::InstalledResources;
+use native_harness_broker::run_native_harness_broker_cli;
 use runtime_instance::default_descriptor_path;
 #[cfg(target_os = "windows")]
 use runtime_instance::{

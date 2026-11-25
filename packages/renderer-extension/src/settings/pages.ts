@@ -59,13 +59,6 @@ export type {
   RendererConnectionHostSnapshot,
   RendererConnectionSnapshot,
 } from "./connections-page.js";
-import {
-  RendererUpdateRequestTimeoutError,
-  runBoundedRendererUpdateRequest,
-} from "./update-request.js";
-
-import { createRendererUpdateStatusPoll } from "./update-status-poll.js";
-import { describeUpdateFailure } from "./update-failure-messages.js";
 import { RendererRequestTransportError } from "../renderer-request-sender.js";
 
 export const CODEXHOST_GITHUB_REPOSITORY_URL = "https://github.com/BytePioneer-AI/codex-host";
@@ -157,26 +150,6 @@ function installationLabel(
   if (installation === "macos-dmg") return messages.updateInstallationMacOsDmg;
   if (installation === "linux-archive") return messages.updateInstallationLinuxArchive;
   return messages.updateInstallationUnknown;
-}
-
-function isPendingStatus(status: UpdateStatus | null): boolean {
-  return status !== null && status.phase !== "succeeded" && status.phase !== "failed";
-}
-
-function statusMessage(
-  status: UpdateStatus | null,
-  messages: RendererSettingsMessages,
-): string | null {
-  if (!status) return null;
-  if (status.phase === "succeeded") return messages.updateSucceeded;
-  if (status.phase === "failed") return describeUpdateFailure(status.error, messages);
-  if (status.phase === "waiting-for-exit") return messages.updateWaitingForExit;
-  if (status.phase === "installing") {
-    return status.installation === "npm" ? messages.updateInstallingNpm : messages.updateInstalling;
-  }
-  if (status.phase === "restarting") return messages.updateRestarting;
-  if (status.phase === "downloading") return messages.updateDownloading;
-  return messages.updatePreparing;
 }
 
 function formatUpdateBytes(value: number): string {
@@ -278,8 +251,6 @@ function aboutPage(
       );
       repositorySection.append(openSource, repository);
       panel.append(product, tagline, introduction, starCallout, repositorySection);
-      const consoleEntry = consoleSection(document, messages, getClient());
-      if (consoleEntry) panel.append(consoleEntry);
       context.content.append(heading, panel);
       return undefined;
     },

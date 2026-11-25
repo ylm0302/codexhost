@@ -410,7 +410,6 @@ fn wait_until(deadline: Instant, mut predicate: impl FnMut() -> Result<bool>) ->
     }
 }
 
-
 /// Read-only status validation for `inspect`; unlike update checks, this never waits on lifecycle locks.
 pub(super) fn launcher_pid_for_inspect(descriptor_path: &Path, data: &Path) -> Result<Option<u32>> {
     let lifecycle = Lifecycle::open(descriptor_path, false)?;

@@ -43,7 +43,7 @@
     "lint": "eslint . && node tools/check-boundaries.mjs",
     "format": "prettier --write . && cargo fmt --all",
     "format:check": "prettier --check . && cargo fmt --all --check",
-    "test:typescript": "npm run build:typescript && vitest run --config tests/vitest.config.js && npm run test:web",
+    "test:typescript": "npm run build:typescript && vitest run --config tests/vitest.config.js",
     "test:deepseek:coverage": "npm run build:typescript && vitest run --config tests/vitest.deepseek-coverage.config.js",
     "test:rust": "cargo test --workspace --locked --features codexhost-shim/test-utils,codexhost-gate-a-native/gate-tools",
     "test": "npm run test:typescript && npm run test:rust",

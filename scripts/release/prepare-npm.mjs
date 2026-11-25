@@ -1,4 +1,3 @@
-import { expectedWebPaths, isWebResource, webBuildCommand } from "./web-resources.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import {
@@ -11,6 +10,7 @@ import {
   rename,
   rm,
   writeFile,
+  access,
 } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -153,6 +153,34 @@ const runtimeLicenses = [
   { packageName: "zod", license: "MIT", source: "LICENSE", output: "zod-LICENSE.txt" },
 ];
 
+/** Workspace dependencies may hoist to the root or stay inside one package. */
+async function resolveRuntimePackageRoot(root, packageName) {
+  const rootCandidate = path.join(root, "node_modules", packageName, "package.json");
+  try {
+    await access(rootCandidate);
+    return path.dirname(rootCandidate);
+  } catch {
+    for (const directory of await readdir(path.join(root, "packages"), { withFileTypes: true })) {
+      if (!directory.isDirectory()) continue;
+      const nested = path.join(
+        root,
+        "packages",
+        directory.name,
+        "node_modules",
+        packageName,
+        "package.json",
+      );
+      try {
+        await access(nested);
+        return path.dirname(nested);
+      } catch {
+        // Try the next workspace package.
+      }
+    }
+  }
+  return path.join(root, "node_modules", packageName);
+}
+
 export function npmReleaseCommand(
   args,
   platform = process.platform,
@@ -284,7 +312,6 @@ export function npmPackageCpu(target) {
 
 export function expectedNpmPackagePaths(target) {
   return [
-    ...expectedWebPaths(target),
     "package.json",
     "README.md",
     `bin/codexhost${target.executableSuffix}`,
@@ -297,8 +324,6 @@ export function expectedNpmPackagePaths(target) {
         : []),
     `libexec/codexhost-updater${target.executableSuffix}`,
     "app/codexhost-distribution.json",
-    "app/console-server.mjs",
-    "app/console-web.js",
     "app/desktop-controller.mjs",
     "app/host-runtime.mjs",
     "app/renderer-extension.js",
@@ -478,7 +503,6 @@ const shim = path.join(packageRoot, "libexec", \`codexhost-shim\${executableSuff
 const hostRuntime = path.join(packageRoot, "app", "host-runtime.mjs");
 const desktopController = path.join(packageRoot, "app", "desktop-controller.mjs");
 const rendererExtension = path.join(packageRoot, "app", "renderer-extension.js");
-const consoleServer = path.join(packageRoot, "app", "console-server.mjs");
 
 function fail(message) {
   console.error(\`codexhost: \${message}\`);
@@ -593,10 +617,8 @@ if (updateEnvironment.CODEXHOST_REMOTE_SSH_MANAGED === "1") {
 }
 
 let launchArguments;
-let remoteArguments = null;
 let brokerArguments = null;
 let delegationArguments = null;
-let consoleArguments = null;
 if (userArguments.length === 0) {
   launchArguments = [];
 } else if (userArguments[0] === "launch") {
@@ -605,25 +627,13 @@ if (userArguments.length === 0) {
   userArguments[0] === "inspect" ||
   userArguments[0] === "status" ||
   userArguments[0] === "autostart" ||
-  userArguments[0] === "app" ||
-  userArguments[0] === "launch-prefs"
+  userArguments[0] === "stop"
 ) {
   launchArguments = userArguments;
-} else if (userArguments[0] === "web" || userArguments[0] === "stop") {
-  launchArguments = [userArguments[0], "--node", process.execPath, "--host-runtime", hostRuntime,
-    "--web-runtime", path.join(packageRoot, "app", "web-server.mjs"), ...userArguments.slice(1)];
 } else if (userArguments[0] === "host" && !["info", "--help", "-h", "help"].includes(userArguments[1])) {
   if (userArguments[1] !== "ensure" && userArguments[1] !== "stop") fail("host expects info, ensure or stop");
   launchArguments = ["host", userArguments[1], "--node", process.execPath, "--host-runtime", hostRuntime,
     "--data", updateEnvironment.CODEXHOST_DATA_DIR || path.join(homedir(), ".codexhost"), ...userArguments.slice(2)];
-} else if (userArguments[0] === "console" || userArguments[0] === "update") {
-  launchArguments = null;
-  consoleArguments = userArguments.slice(1);
-} else if (userArguments[0] === "remote") {
-  launchArguments = null;
-  // The packaged resources are appended after the subcommand; without one, the
-  // first injected option would be read as the subcommand. Show usage instead.
-  remoteArguments = userArguments.length > 1 ? userArguments.slice(1) : ["help"];
 } else if (userArguments[0] === "broker") {
   launchArguments = null;
   brokerArguments = userArguments.slice(1);
@@ -644,17 +654,11 @@ if (userArguments.length === 0) {
       "usage:",
       "  codexhost",
       "  codexhost --version",
-      "  codexhost app [--onboarding]",
-      "  codexhost launch-prefs get [--json] | set <native-shell|codex-desktop>",
       "  codexhost inspect",
-      "  codexhost web [--host address] [--port port] [--public-url url] [--trusted-proxy addresses]",
       "  codexhost stop",
       "  codexhost status",
       "  codexhost autostart on|off|status",
-      "  codexhost console",
-      "  codexhost update",
       "  codexhost launch [launcher options]",
-      "  codexhost remote install|start|stop|status|uninstall",
       "  codexhost broker install|status|stop|uninstall",
       "  codexhost host ensure|stop [--data directory]",
       "  codexhost host info [--refresh true|false]",
@@ -667,7 +671,7 @@ if (userArguments.length === 0) {
       "  codexhost events [--after <id>] [--limit <n>] [--follow true|false]",
       "",
       "This npm package uses the current Node.js runtime and the packaged",
-      "Rust launcher/shim. Without Codex Desktop, codexhost opens Web.",
+      "Rust launcher/shim, and starts Codex Desktop directly.",
     ].join("\\n"),
   );
   process.exit(0);
@@ -705,17 +709,7 @@ if (launchArguments?.[0] === "launch") {
   launchArguments = ["launch", ...extras, ...launchArguments.slice(1)];
 }
 
-if (consoleArguments !== null) {
-  if (consoleArguments.length > 0) fail(userArguments[0] + " accepts no arguments");
-  if (!existsSync(consoleServer)) fail(\`missing console: \${consoleServer}\`);
-  const child = spawn(process.execPath, [consoleServer, userArguments[0] === "update" ? "update" : "open"], {
-    env: { ...updateEnvironment, CODEXHOST_LAUNCHER_EXECUTABLE: launcher },
-    stdio: "inherit",
-    windowsHide: true,
-  });
-  child.on("error", (error) => fail(error.message));
-  child.on("exit", (code) => process.exit(code ?? 1));
-} else if (delegationArguments !== null) {
+if (delegationArguments !== null) {
   const child = spawn(
     process.execPath,
     [hostRuntime, "--codexhost-delegation-cli", ...delegationArguments],
@@ -755,98 +749,6 @@ if (consoleArguments !== null) {
     if (signal) {
       process.kill(process.pid, signal);
       return;
-    }
-    process.exit(code ?? 1);
-  });
-} else if (remoteArguments !== null) {
-  // Every Harness whose plugin selects a BrokeredHarnessAdapter for a managed
-  // macOS remote Host needs its own Aqua LaunchAgent. Keep this list in sync with
-  // those plugin factories; Claude Code keeps the legacy unlabelled invocation.
-  // Install only registers them: the remote Host starts a broker on demand for an
-  // installed Harness and the broker exits when idle.
-  const nativeBrokerHarnessIds = ["claude-code", "codebuddy", "workbuddy", "cursor-cli"];
-  const runNativeBroker = (command) => {
-    let index = 0;
-    let firstFailure = 0;
-    // Run every broker even after a failure so one broken service cannot leave
-    // the others stale or installed, then report the first failure.
-    const next = () => {
-      if (index >= nativeBrokerHarnessIds.length) {
-        process.exit(firstFailure);
-        return;
-      }
-      const harnessId = nativeBrokerHarnessIds[index++];
-      const broker = spawn(
-        launcher,
-        [
-          "broker",
-          command,
-          ...(harnessId === "claude-code" ? [] : ["--harness", harnessId]),
-          "--node", process.execPath, "--host-runtime", hostRuntime,
-        ],
-        {
-          env: updateEnvironment,
-          // remote status is a stable JSON stdout surface. Keep the broker's
-          // human-readable status beside it on stderr instead of corrupting JSON.
-          stdio: command === "status" ? ["inherit", process.stderr, "inherit"] : "inherit",
-          windowsHide: true,
-        },
-      );
-      broker.on("error", (error) => fail(error.message));
-      broker.on("exit", (code, signal) => {
-        if (signal) {
-          process.kill(process.pid, signal);
-          return;
-        }
-        if (code !== 0 && firstFailure === 0) firstFailure = code ?? 1;
-        next();
-      });
-    };
-    next();
-  };
-  const child = spawn(
-    process.execPath,
-    [
-      hostRuntime,
-      "--codexhost-remote",
-      ...remoteArguments,
-      "--node",
-      process.execPath,
-      "--shim",
-      shim,
-      "--host-runtime",
-      hostRuntime,
-    ],
-    {
-      env: updateEnvironment,
-      stdio: "inherit",
-      windowsHide: true,
-    },
-  );
-  child.on("error", (error) => fail(error.message));
-  child.on("exit", (code, signal) => {
-    if (signal) {
-      process.kill(process.pid, signal);
-      return;
-    }
-    if (code === 0 && process.platform === "darwin") {
-      if (remoteArguments[0] === "install") {
-        runNativeBroker("install");
-        return;
-      }
-      if (remoteArguments[0] === "status") {
-        runNativeBroker("status");
-        return;
-      }
-      if (remoteArguments[0] === "uninstall") {
-        runNativeBroker("uninstall");
-        return;
-      }
-      if (remoteArguments[0] === "stop") {
-        // Brokers stay registered for on-demand starts by the next remote Host.
-        runNativeBroker("stop");
-        return;
-      }
     }
     process.exit(code ?? 1);
   });
@@ -947,37 +849,27 @@ codexhost
 codexhost --version
 codexhost inspect
 codexhost launch
-codexhost web
 codexhost status
 codexhost autostart on
 codexhost autostart status
 codexhost stop
-codexhost remote install
-codexhost remote start
-codexhost remote stop
-codexhost remote status
-codexhost remote uninstall
 codexhost broker status
 \`\`\`
 
 The \`codexhost\` command launches the packaged Rust launcher with:
 
-- the current Node.js executable for Web; Host may use Desktop's bundled Node for native integration
-- packaged \`host-runtime\`, Desktop Controller, Renderer, Shim and Web resources
+- the current Node.js executable; Host may use Desktop's bundled Node for native integration
+- packaged \`host-runtime\`, Desktop Controller, Renderer and Shim resources
 
-\`codexhost\` starts background Web alongside Desktop, or opens Web when Desktop is not installed. \`codexhost web\` ensures Host and Web run in the background and opens a browser; over SSH or without a graphical session it only prints a local login link. Closing the terminal or interface does not stop the services. \`CODEXHOST_WEB_SERVICE=0\` disables Web startup alongside \`codexhost\`.
+\`codexhost\` starts Codex Desktop directly through the packaged launcher. \`codexhost status\` reads Host status and version plus autostart state; \`codexhost stop\` stops the managed Desktop, Host and Broker without confirmation and reports interrupted Host tasks. Session data and autostart remain; independently opened Desktop is not closed.
 
-Web initially listens on \`127.0.0.1:4400\`. The local Connect devices page controls LAN access and Tailscale Serve. \`codexhost web --host 0.0.0.0 --port 4500\` enables LAN access on another port; \`--host\`, \`--port\`, \`--public-url\` and \`--trusted-proxy\` are validated and saved for later starts, with an empty value clearing the option. Changes restart only Web, disconnecting Web terminals but preserving Host tasks. Port conflicts fail without killing the listener or choosing another port. LAN HTTP is unencrypted.
-
-Matching services are reused; a version or installation mismatch replaces them, interrupting Host tasks when Host is replaced. \`codexhost status\` reads Host/Web status and versions, a token-free address, the last Web failure and autostart state. \`codexhost stop\` stops managed Desktop, Web, Host, remote services, Broker and Console, without confirmation, and reports interrupted Host tasks. Session data, autostart and Serve configuration remain; independently opened Desktop is not closed. Remote services return when another computer reconnects, but interrupted tasks do not resume automatically.
-
-\`codexhost autostart on|off|status\` manages current-user login startup, off by default. Login starts Host and Web without opening an interface. Linux requires systemd user services; linger is user-managed. Running \`codexhost\` refreshes enabled autostart with the current Node and CLI paths. The computer must remain awake and connected for phone access.
+\`codexhost autostart on|off|status\` manages current-user login startup, off by default. Login starts the Host without opening an interface. Linux requires systemd user services; linger is user-managed. Running \`codexhost\` refreshes enabled autostart with the current Node and CLI paths.
 
 Office preview components download from the npm registry on first use on the Web computer; documents are not uploaded. Download failures do not affect other features and can be retried.
 
 ## Uninstall or downgrade
 
-Before removing the package or switching to a version without background Web support:
+Before removing the package:
 
 \`\`\`bash
 codexhost stop
@@ -985,12 +877,12 @@ codexhost autostart off
 npm uninstall -g ${NPM_PACKAGE_NAME}
 \`\`\`
 
-Serve configuration is retained. Check \`tailscale serve status\`; if the HTTPS 443 root path still points to this Web, use \`tailscale serve --https=443 --set-path=/ off\` (substitute the actual HTTPS port). Do not remove another service's root path or omit \`--set-path=/\`. The local Connect devices page can also disable Serve while Web is running.
+
 
 ## Requirements
 
 - ${NPM_NODE_REQUIREMENT} (other releases lack parts of the built-in \`node:sqlite\` module)
-- Official ChatGPT/Codex Desktop only when using the Desktop interface; Web works without it
+- Official ChatGPT/Codex Desktop
 - Pi on \`PATH\` when using the Pi agent
 - Claude Code installed when using the Claude Code adapter
 
@@ -1012,7 +904,7 @@ export async function writeThirdPartyNotices(root, packageRoot) {
   await mkdir(licensesDirectory, { recursive: true });
   const notices = ["codexhost npm package third-party notices", ""];
   for (const dependency of runtimeLicenses) {
-    const dependencyRoot = path.join(root, "node_modules", dependency.packageName);
+    const dependencyRoot = await resolveRuntimePackageRoot(root, dependency.packageName);
     const manifest = packageManifest(
       JSON.parse(await readFile(path.join(dependencyRoot, "package.json"), "utf8")),
       dependency.packageName,
@@ -1076,9 +968,7 @@ export async function validateNpmPackage({ packageRoot, target, root }) {
   const files = await walkFiles(packageRoot);
   const actual = files.map((file) => file.relative).sort();
   const missing = expected.filter((relative) => !actual.includes(relative));
-  const extra = actual.filter(
-    (relative) => !expected.includes(relative) && !isWebResource(relative, target),
-  );
+  const extra = actual.filter((relative) => !expected.includes(relative));
   if (missing.length > 0) {
     throw new Error(`npm package is missing files: ${missing.join(", ")}`);
   }
@@ -1089,14 +979,7 @@ export async function validateNpmPackage({ packageRoot, target, root }) {
   for (const file of files.filter((entry) => /\.(?:js|md|mjs|txt)$/u.test(entry.relative))) {
     const text = await readFile(file.absolute, "utf8");
     const forbiddenReferences = [root];
-    if (
-      [
-        "app/console-server.mjs",
-        "app/console-web.js",
-        "app/desktop-controller.mjs",
-        "app/renderer-extension.js",
-      ].includes(file.relative)
-    ) {
+    if (["app/desktop-controller.mjs", "app/renderer-extension.js"].includes(file.relative)) {
       forbiddenReferences.push("@anthropic-ai/", "@codexhost/adapter-claude-code");
     }
     // Match the executable path, not an esbuild source label such as
@@ -1305,27 +1188,10 @@ export async function prepareNpmPackage({
     },
     root,
   );
-  await runCommand(
-    {
-      label: "Console Server Bundle build",
-      command: process.execPath,
-      args: [
-        "packages/console-server/scripts/build-release.mjs",
-        "--output",
-        path.join(packageRoot, "app", "console-server.mjs"),
-      ],
-    },
-    root,
-  );
   await copyReleaseFile(
     path.join(root, "packages", "renderer-extension", "dist", "production.js"),
     path.join(packageRoot, "app", "renderer-extension.js"),
     "production Renderer Bundle",
-  );
-  await copyReleaseFile(
-    path.join(root, "packages", "renderer-extension", "dist", "console.js"),
-    path.join(packageRoot, "app", "console-web.js"),
-    "console page Bundle",
   );
   await writeDistributionMetadata(path.join(packageRoot, "app", "codexhost-distribution.json"), {
     version: packageVersion,
@@ -1343,7 +1209,6 @@ export async function prepareNpmPackage({
     createNpmReadme({ version: packageVersion, target }),
     "utf8",
   );
-  await runCommand(webBuildCommand(path.join(packageRoot, "app"), target), root);
   await writeThirdPartyNotices(root, packageRoot);
   await validateNpmPackage({ packageRoot, target, root });
 
